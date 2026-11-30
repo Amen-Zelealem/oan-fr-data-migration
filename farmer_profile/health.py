@@ -24,7 +24,7 @@ import psycopg2
 from sqlalchemy import text
 
 from . import fieldmap as F
-from . import source, tracking
+from . import farmer_ids, source, tracking
 from .load import copy_data
 from .transform import LARGE_PARCEL_HA, record_id
 
@@ -219,6 +219,7 @@ class Health:
         self.run_health()
         self.quality()
         self.ids()
+        self.numbers_reserved()
         return self.measures
 
     # -- Gen1's records, in temporary tables beside the registry's -----------------------
@@ -270,7 +271,7 @@ class Health:
         first = lambda t: ("(SELECT r.value FROM g2p_reg_id r JOIN g2p_id_type t ON t.id = r.id_type "  # noqa: E731
                            f"WHERE r.partner_id = p.id AND t.name = '{t}' ORDER BY r.id LIMIT 1)")
         self.copy("h_person", f"""
-            SELECT p.id, reg.name, src.name, coalesce(p.state, '(none)'), nullif(p.farmer_id, ''),
+            SELECT p.id, reg.name, src.name, coalesce(p.state, '(none)'), {farmer_ids.trimmed_sql('p.farmer_id')},
                    nullif(replace({first('UID')}, ' ', ''), ''), nullif(replace({first('FAN')}, ' ', ''), ''),
                    nullif({first('RID')}, ''), nullif({first('Farmer ODK ACK ID')}, '')
               FROM res_partner p LEFT JOIN g2p_region reg ON reg.id = p.region
@@ -654,12 +655,54 @@ class Health:
             self.all_of(IDS, metric, same, all_, blocking=blocking, record_type="farmer")
         lost = self.one(f"SELECT count(*) FILTER (WHERE p.uid IS NOT NULL AND p.fan IS NOT NULL) {base}")
         self.add(IDS, "FANs not carried: the farmer has a UID too", lost, record_type="farmer")
+        shape = f"^{farmer_ids.PREFIX}[0-9]{{{farmer_ids.DIGITS}}}$"
+        odd, all_ = self.rows(f"SELECT count(*) FILTER (WHERE p.legacy_number !~ %s), count(p.legacy_number) {base}",
+                              (shape,))[0]
+        self.add(IDS, "Gen1 Farmer IDs not FR- and 10 digits, carried over as they are", odd, all_, record_type="farmer")
         same, all_ = self.rows(f"""
             SELECT count(*) FILTER (WHERE l.land_id = r.land_id), count(*) FROM migration.migrated_record m
               JOIN h_land l ON l.odoo_id = m.odoo_id JOIN {self.tables['land']} r ON r.internal_record_id = m.gen2_id
               JOIN migration.household_progress h ON h.household_key = m.household_key
              WHERE m.kind = 'land' AND h.status = 'LOADED' AND NOT {self.edited('land', 'r')}""")[0]
         self.all_of(IDS, "Land IDs that arrived", same, all_, record_type="land")
+
+    def numbers_reserved(self):
+        """Gen1's numbers and Gen2's ID generator (farmer_ids.py): none can be given to someone else."""
+        owners = farmer_ids.numbers(farmer_ids.people(self.conn))
+        self.cur.execute("CREATE TEMP TABLE h_number (number text, odoo_id bigint) ON COMMIT DROP")
+        self.cur.copy_expert("COPY h_number FROM STDIN", io.StringIO(copy_data(
+            (n, o) for n, people in owners.items() for o in people)))
+        self.cur.execute("ANALYZE h_number")
+        metric = "Gen1 numbers not reserved in Gen2's ID generator"
+        try:
+            pool = farmer_ids.pool_connection()
+            try:
+                absent = farmer_ids.missing(pool, owners)
+            finally:
+                pool.close()
+            self.zero(IDS, metric, len(absent), len(owners), blocking=True, record_type="farmer")
+        except farmer_ids.PoolUnavailable as exc:
+            self.log.warning("%s: '%s' is not checked", exc, metric)
+            self.add(IDS, metric, None, len(owners), NOT_CHECKED, target="0", blocking=True, record_type="farmer")
+        t = self.tables["farmer"]
+        waiting = self.one(f"""
+            SELECT count(DISTINCT r.internal_record_id) FROM {t} r JOIN g2p_functional_id_generation_queue q
+                ON q.internal_record_id = r.internal_record_id
+             WHERE {self.mine('r')} AND coalesce(r.functional_record_id, '') <> '' AND r.functional_record_id NOT LIKE 'TEMP-%'
+               AND q.id_allocation_status IN ('PENDING', 'PROCESSING')""")
+        self.zero(IDS, "Farmers with a number, waiting in Gen2's queue for another", waiting, blocking=True,
+                  record_type="farmer")
+        # a Gen1 number on a Gen2 farmer who is not the Gen1 person it belongs to
+        prefix = len(farmer_ids.PREFIX) + 1
+        other = self.one(f"""
+            SELECT count(*) FROM {t} r JOIN (SELECT DISTINCT number FROM h_number) n
+                ON r.functional_record_id = '{farmer_ids.PREFIX}' || n.number
+             WHERE NOT EXISTS (SELECT 1 FROM migration.migrated_record m JOIN h_number o ON o.odoo_id = m.odoo_id
+                                WHERE m.kind = 'farmer' AND m.gen2_id = r.internal_record_id
+                                  AND o.number = substr(r.functional_record_id, {prefix}))""")
+        self.zero(IDS, "Gen1 numbers that another farmer has in Gen2", other, blocking=True, record_type="farmer")
+        theirs = self.one(f"SELECT count(*) FROM {t} r WHERE NOT {self.mine('r')}")
+        self.zero(IDS, "Farmers in Gen2 the migration did not load", theirs, bad=RED, record_type="farmer")
 
 
 def verify_said(engine, run_id):

@@ -83,7 +83,7 @@ res.partner | email | M | Farmer.email |
 res.partner | registration_date | M | Farmer.registration_date |
 res.partner | partner_latitude | M | Farmer.latitude |
 res.partner | partner_longitude | M | Farmer.longitude |
-res.partner | farmer_id | M | Farmer.functional_record_id | when empty the registry allocates one after the load
+res.partner | farmer_id | M | Farmer.functional_record_id | as it is, spaces around it left out; when empty the registry allocates one after the load
 res.partner | state | M | Farmer.legacy_state | every state is migrated; the record is ACTIVE unless disabled
 res.partner | rejection_reason | M | Farmer.record_status_reason |
 res.partner | disabled | M | Farmer.record_status | a disabled farmer is INACTIVE
@@ -334,7 +334,7 @@ _EVERY_REGISTER = {
 }
 
 TARGET = {
-    ("Farmer", "functional_record_id"): (AFTER, "farmer profile's farmer_id when there is one; else the registry's "
+    ("Farmer", "functional_record_id"): (AFTER, "farmer profile's farmer_id as it is (spaces around it left out) when there is one; else the registry's "
                                                 "ID worker allocates it from the queue the migration fills at the end"),
     ("Household", "functional_record_id"): (AFTER, "the registry's ID worker allocates it from the queue the "
                                                    "migration fills at the end"),

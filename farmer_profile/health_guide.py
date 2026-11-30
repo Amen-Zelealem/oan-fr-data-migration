@@ -199,7 +199,28 @@ GUIDE = {
     "ODK farmer IDs that arrived": ("Of the farmers who had an ODK form number in Gen1, how many have it in Gen2.", _BROKEN),
     "FANs not carried: the farmer has a UID too": (
         "These farmers have two Fayda IDs in Gen1, a UID and a FAN. Gen2 keeps one, the UID. The FAN is in Gen1 only.", ""),
+    "Gen1 Farmer IDs not FR- and 10 digits, carried over as they are": (
+        "Of the farmers with a Farmer ID in Gen1, how many have one of another shape (fewer or more digits, fr-, no FR-). "
+        "Gen2 keeps it as Gen1 has it, spaces around it left out, because it can be on cards and in other systems. Crop "
+        "and Livestock, and other systems that check the shape, may not accept it. migrate.py --check-ids lists them in "
+        "farmer-ids.csv.", ""),
     "Land IDs that arrived": ("Of the lands that had a land ID in Gen1, how many have it in Gen2.", _BROKEN),
+    "Gen1 numbers not reserved in Gen2's ID generator": (
+        "Every person in Gen1 has a number, farmers or not, archived or not; a farmer's Farmer ID is FR- and that number. Gen2 "
+        "gives numbers from a pool of its ID generator, made at random, so every Gen1 number must be marked as taken there. "
+        "This is how many are not. Not checked when the migration is not given the ID generator's database (IDGEN_DSN).",
+        "Run migrate --reserve-ids before Gen2 gives out more numbers."),
+    "Farmers with a number, waiting in Gen2's queue for another": (
+        "These farmers have their number, and Gen2 has also been asked to give them one. Gen2 would write the new number over "
+        "the one they have.",
+        "Ask the registry team to remove these requests from Gen2's queue before its worker runs."),
+    "Gen1 numbers that another farmer has in Gen2": (
+        "A Gen2 farmer has a number (FR-...) that belongs to another person in Gen1. Two people have one number.",
+        "Ask the migration team: decide whose number it is."),
+    "Farmers in Gen2 the migration did not load": (
+        "Farmers in Gen2 that are not from Gen1. The migration assumes Gen2 had no farmers of its own when it started, so "
+        "these are flagged: their numbers and data were not checked against Gen1.",
+        "Find out where they come from: registered in Gen2 directly, or loaded in another way."),
     # -- By region, source and status
     "Farmers loaded": (
         "Of the farmers who should be in Gen2, how many are, for each region, import source and Gen1 status.",
@@ -245,6 +266,10 @@ CHECKS = {
     "Migrated records with both IDs saved": ("100%", True, 6), "Gen1 Farmer IDs that arrived unchanged": ("100%", True, 1),
     "Fayda IDs (UID or FAN) that arrived": ("100%", False, 1), "RIDs that arrived": ("100%", False, 1),
     "ODK farmer IDs that arrived": ("100%", False, 1), "Land IDs that arrived": ("100%", False, 1),
+    "Gen1 numbers not reserved in Gen2's ID generator": ("0", True, 1),
+    "Farmers with a number, waiting in Gen2's queue for another": ("0", True, 1),
+    "Gen1 numbers that another farmer has in Gen2": ("0", True, 1),
+    "Farmers in Gen2 the migration did not load": ("0", False, 1),
 }
 
 

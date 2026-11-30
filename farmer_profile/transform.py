@@ -15,6 +15,7 @@ from openg2p_registry_farmer_extension.register_domain.derived import hectares, 
 from openg2p_registry_farmer_extension.register_domain.ethiopian_calendar import gregorian_to_ethiopic_string
 
 from . import codes as C
+from .farmer_ids import clean as clean_farmer_id
 
 NAMESPACE = uuid.UUID("5b0c7f0e-6f43-4c2e-9a39-6d0f0a7c2f11")
 MIGRATED_BY = "farmer-profile-migration"
@@ -234,7 +235,7 @@ class Transformer:
         row.update({
             "record_status": "INACTIVE" if disabled else "ACTIVE",
             "record_status_reason": (f["disabled_reason"] if disabled else None) or f["rejection_reason"],
-            "functional_record_id": f["farmer_id"] or None,
+            "functional_record_id": clean_farmer_id(f["farmer_id"]),
             "first_name": f["given_name"], "middle_name": f["family_name"], "last_name": f["gf_name_eng"],
             "first_name_local": local[0], "middle_name_local": local[1], "last_name_local": local[2],
             "language_spoken": spoken, "local_language": language,

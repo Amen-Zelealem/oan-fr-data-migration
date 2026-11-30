@@ -79,6 +79,7 @@ farmer_profile/           the migration's code
   masterdata.py             loads Master Data's code lists and locations; only values it has are kept
   load.py                   runs the registry's hooks in memory, then COPY + INSERT, or writes migration.sql
   finalize.py               queues the functional ids and completion scores the registry generates
+  farmer_ids.py             Gen1's Farmer IDs: checks them, reserves their numbers in Gen2's ID generator
   fieldmap.py               what happens to every farmer profile field, where every registry column comes from
   inventory.py              counts, on both sides, how many records hold each field (for the report)
   report.py                 writes the Excel reports
@@ -196,6 +197,51 @@ leave values out to show what happens to them:
 dev/fake-mds.sh CROP_TEFF,ET04041110        # Master Data without teff and one kebele
 ./run.sh migrate
 ```
+
+## Farmer IDs
+
+A farmer who has a Farmer ID in farmer profile (`FR-` and 10 digits) keeps it in
+Gen2. Gen2 gives a number to every other farmer after the load, from the pool of
+its ID generator: a table of numbers made in advance at random, each `AVAILABLE`
+or `TAKEN` (`id_pool_farmer`, in the ID generator's own database). A number made
+at random can be a farmer profile one, so every farmer profile number is marked
+`TAKEN` there before farmers are loaded. Gen2 then never gives it to someone else.
+
+The migration reaches that database through a setting of its own, `IDGEN_DSN`.
+The ID generator has no call to mark a number as taken, so the migration writes
+the table directly.
+
+**Any shape.** A Farmer ID is carried over as farmer profile has it, whatever its
+shape (8 digits, `fr-`, no `FR-`), because it can be on cards and in other systems.
+Only spaces around it are left out. `--check-ids` and the health report count the
+ones that aren't `FR-` and 10 digits, without holding the load back: Crop and
+Livestock, and other systems that check the shape, may not accept them. A number
+can't clash with one Gen2 makes unless it has 10 digits, so those are the ones
+reserved, however they are written (`fr-0123456789`, `0123456789`).
+
+**Which numbers.** Every person's: a person's `unique_id` is their number, and
+farmer profile shows it as the Farmer ID only for a person marked as a farmer. A
+person who isn't a farmer, or is archived, has a number too, and it is reserved
+as well.
+
+**The steps**, for the full load and for every later run:
+
+| Step | Command | What it does |
+|---|---|---|
+| 1. Check | `migrate.py --check-ids` | Run it yourself: the load doesn't. Read only. Lists, in `farmer-ids.csv`, the Farmer IDs that aren't `FR-` and the person's `unique_id`, that another person in farmer profile has too, or that another farmer has in Gen2. Exit code 3 if there are any: resolve them in farmer profile first. It also lists, with `holds_back_the_load` = `no`, the ones that aren't `FR-` and 10 digits: they are carried over as they are |
+| 2. Pause | (in Gen2) | Stop the scheduled job `functional_id_allocation_beat_producer`, and wait until `g2p_functional_id_generation_queue` has no row `PROCESSING`. Leave `functional_id_generation_required` on |
+| 3. Reserve | `migrate.py --reserve-ids --allocation-paused` | Marks every farmer profile number `TAKEN`: added when the pool doesn't have it, changed when it is `AVAILABLE`, left when it is `TAKEN`. Never deletes. Safe to run again. `--dry-run` shows the counts and keeps nothing |
+| 4. Load | `migrate.py --all` | Refuses before writing anything when a Farmer ID it would load isn't `TAKEN`, or `IDGEN_DSN` isn't set. A dry run or `--sql-out` only says so |
+| 5. Queue | (end of the load) | Farmers without a Farmer ID are queued for one, as before. The queueing refuses when a record that has its number is also waiting in the queue: the allocation worker would write over it |
+| 6. Check, resume | `verify.py`, `health.py` | The health report's IDs area has four checks on this. Then start the scheduled job again |
+
+`--no-id-reservation` loads without step 4's check: for local tests only, where
+there is no ID generator. Gen2 could then give a loaded Farmer ID to someone else.
+
+The migration assumes Gen2 had no farmers of its own when the first load started,
+and that the ID generator was set to 10 digits from the start (the deployment sees
+to both). A farmer in Gen2 that the migration didn't load is flagged in the health
+report, not handled.
 
 ## Changes in farmer profile after the migration
 
@@ -440,7 +486,9 @@ queues the same work for every migrated record that doesn't have it yet:
 - **Functional ids, Farmer and Household:** a row in
   `g2p_functional_id_generation_queue` and a `TEMP-` placeholder id, exactly
   as the registry's approval does. The ID worker then allocates the real id.
-  A farmer that already has a farmer profile `farmer_id` keeps it.
+  A farmer that already has a farmer profile `farmer_id` keeps it. The queueing
+  refuses when such a farmer also has a request waiting: the ID worker would
+  write over the number (see "Farmer IDs").
 - **Completion scores, Farmer:** one `g2p_completion_score_computation_queue`
   row per section, about 35 rows per farmer. Use `--no-completion-scores` to
   leave them out.
@@ -579,6 +627,7 @@ fill it in:
 | `SOURCE_DSN` | Farmer profile's Odoo database, in libpq form (`host=... dbname=... user=... password=...`). A read-only user is best. |
 | `TARGET_DSN` | The registry's database, in SQLAlchemy form (`postgresql+psycopg2://user:password@host:5432/db`) |
 | `MDS_API_URL`, `MDS_TOKEN_URL`, `MDS_CLIENT_ID`, `MDS_CLIENT_SECRET` | The Master Data Service the registry uses. See "Master Data decides what is migrated" above. |
+| `IDGEN_DSN` | The ID generator's database, in libpq form. Its user needs `SELECT`, `INSERT` and `UPDATE` on `id_pool_farmer`. See "Farmer IDs" above. |
 | `/out` | A volume for the run folders |
 
 ### Two ways to load
@@ -612,9 +661,13 @@ Run these in order:
 
 1. `migrate.py --limit 100 --dry-run`: writes each batch and rolls it back.
    Read the report and the issues.
-2. `migrate.py --all`
-3. `verify.py`, then `health.py`
-4. Start the registry's workers, so they allocate the functional ids and
+2. `migrate.py --check-ids`, and resolve what it lists in farmer profile. The load
+   doesn't run it: it only refuses Farmer IDs that aren't reserved.
+3. Stop Gen2's `functional_id_allocation_beat_producer`, then
+   `migrate.py --reserve-ids --allocation-paused`.
+4. `migrate.py --all`
+5. `verify.py`, then `health.py`
+6. Start the registry's workers again, so they allocate the functional ids and
    compute the scores.
 
 Options:
@@ -631,3 +684,6 @@ Options:
 | `--no-finalize` | Doesn't queue the functional ids and scores |
 | `--finalize-only` | Only queues them |
 | `--ids ...` | Migrates only these Odoo partner ids |
+| `--check-ids` | Lists the Farmer IDs that wouldn't arrive as they should. Read only. Not part of the load: run it before |
+| `--reserve-ids` | Marks every farmer profile number `TAKEN` in Gen2's ID generator. Needs `--allocation-paused` |
+| `--no-id-reservation` | Loads without checking that the Farmer IDs are reserved. Local tests only |
