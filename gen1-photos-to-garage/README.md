@@ -1,0 +1,154 @@
+# gen1-photos-to-garage
+
+Moves the farmer profile (Gen1) farmers' photos to Garage. Gen1 does not keep
+the photos as files: Odoo stores each one as binary in its database
+(`ir_attachment.db_datas`). This tool reads that binary, writes it back out as
+the image file it was (`.jpg`, `.png`, `.webp`, ...), and uploads the files to
+Garage.
+
+It only reads Gen1 (a read-only connection) and never deletes anything in
+Garage.
+
+## Layout
+
+```
+photos_to_garage.py         the command: run | export | upload | check
+gen1_photos/
+  image.py                  what image a stored value holds (format, base64)
+  source.py                 export: Gen1's database -> image files + manifest
+  garage.py                 Garage: listing, parallel upload, check
+  manifest.py               the run folder's files
+tests/                      unit tests, and test_local.sh (end to end)
+dev/seed_sample_farmers.py  local testing only: sample farmers with photos
+```
+
+## Where Gen1 keeps a photo
+
+`res.partner.image_1920` is an attachment field: the photo is a row in
+`ir_attachment` with `res_model = 'res.partner'`, `res_field = 'image_1920'`
+and `res_id` the farmer. The rows for `image_1024` down to `image_128` are
+copies Odoo resized from it. They are not taken.
+
+| Stored as | Where | What the tool does |
+|---|---|---|
+| Raw image bytes in the database (`ir_attachment.location=db`, Gen1 prod) | `db_datas` | written to a file as they are |
+| Base64 text in the database, with or without a `data:image/...;base64,` prefix | `db_datas` | decoded, then written |
+| A file in Odoo's filestore | `store_fname` | read from `--filestore`, then written |
+
+Before writing anything, the tool checks each photo against Odoo's own
+`checksum` (SHA-1). The format is taken from the file's first bytes, not from
+the stored `mimetype`. That format gives the extension and the `Content-Type`
+in Garage. A photo that fails a check is not exported. It is listed in
+`issues.csv` as `checksum_mismatch`, `not_an_image`, `empty` or `no_data`.
+
+The farmers are the ones the migration takes (`farmer_profile/source.py`):
+registrants that are people and are not archived.
+
+## Set up
+
+Python 3.10 or later:
+
+```sh
+pip install -r requirements.txt
+```
+
+Settings come from the environment. The names match the rest of the repository:
+
+| Name | What |
+|---|---|
+| `SOURCE_DSN` | Gen1's database, libpq form. Best with a read-only user |
+| `GARAGE_ENDPOINT` | e.g. `http://<GARAGE_IP>:3900` |
+| `GARAGE_ACCESS_KEY_ID`, `GARAGE_SECRET_ACCESS_KEY` | a Garage key with read and write on the bucket |
+| `GARAGE_REGION` | default `us-east-1` (see `minio-to-garage/README.md`, "Region") |
+| `GARAGE_BUCKET` | default `documents`, Gen2's documents bucket |
+| `PHOTO_PREFIX` | object key prefix, default `farmer-profile/photo/` |
+
+## Use
+
+```sh
+python photos_to_garage.py run                          # export + upload every photo
+python photos_to_garage.py run --ids 12 40              # only these Odoo partner ids
+python photos_to_garage.py run --limit 100              # a first try
+python photos_to_garage.py check --run out/photos-<date-time>
+```
+
+The two halves can also run on their own, for example to look at the files
+before anything goes to Garage:
+
+```sh
+python photos_to_garage.py export                       # files + manifest only
+python photos_to_garage.py upload --run out/photos-<date-time>
+```
+
+`--filestore <Odoo data dir>/filestore/<database>` is only needed for photos
+kept in the filestore, not in the database. Without it, such photos are listed
+as `no_data`. `--workers` (default 16) sets the number of parallel uploads.
+
+### The run folder
+
+Each `export` or `run` creates `out/photos-<date-time>/` (`--out` or
+`REPORT_DIR` to change `out`):
+
+| File | What |
+|---|---|
+| `photos/<object key>` | the image files, exactly as uploaded |
+| `manifest.csv` | one row per photo: Odoo partner id, `farmer_id`, attachment id, `gen2_farmer_id`, `document_id`, object key, content type, size, MD5, SHA-256, where it was stored, whether it was base64 |
+| `issues.csv` | the photos not exported, and why |
+| `upload-<date-time>.csv`, `check-<date-time>.csv` | the result of each upload and check |
+| `summary.json` | the counts of each step |
+
+`gen2_farmer_id` is the `internal_record_id` that `migrate.py` gives the
+farmer: uuid5 of `farmer-profile/farmer/<odoo id>`. `document_id` is a fixed
+id for the photo: uuid5 of `farmer-profile/photo/<odoo id>`. The step that
+links the photos in Gen2 uses these two. It adds a `g2p_registry_documents`
+row and sets `g2p_register_farmers.record_image_document_id`, the same way
+`farmer-registry`'s `docker/db-seed/upload_images.py` does. That step is not
+part of this tool.
+
+### Speed
+
+- `run` is one pass: each photo goes from the database to its file and is
+  uploaded from memory straight away, in parallel (`--workers`, default 16).
+  At most twice that many photos are held in memory at a time.
+- The database is read through a server-side cursor, 500 rows at a time.
+- What Garage already has comes from one listing (1,000 keys per request),
+  not a request per photo.
+
+### Safe to run again
+
+- Object keys are fixed: `<PHOTO_PREFIX><Odoo partner id>.<ext>`.
+- `upload` skips an object that is already in Garage with the same size and
+  MD5. A stopped upload just needs to be run again.
+- Every upload is sent with `Content-MD5`, so Garage refuses it if a byte
+  changed on the way, and the ETag Garage returns is checked against the MD5.
+- `upload` never replaces an object that differs. It reports the object as
+  `different`. If the photo changed in Gen1 since the last run, export again
+  and upload with `--overwrite`.
+
+Exit code: 0 = clean, 1 = issues (see `issues.csv`, or the upload / check
+CSV), 2 = setup error.
+
+## Tests
+
+```sh
+python -m pytest gen1-photos-to-garage/tests   # unit tests
+./gen1-photos-to-garage/tests/test_local.sh     # end to end, Docker: 21 checks
+```
+
+`test_local.sh` uses `postgres:16`, `dxflrs/garage:v2.1.0` and
+`python:3.12-slim`. It needs no real data, and it removes its containers when
+it finishes.
+
+### Trying it on a local farmer profile
+
+With the farmer profile running locally (Odoo on `localhost:8069`):
+
+```sh
+python dev/seed_sample_farmers.py photo1.jpg photo2.webp photo3.png
+SOURCE_DSN="host=localhost port=5433 dbname=socialregistrydb user=... password=..." \
+GARAGE_ENDPOINT=... GARAGE_ACCESS_KEY_ID=... GARAGE_SECRET_ACCESS_KEY=... \
+python photos_to_garage.py run
+```
+
+`dev/seed_sample_farmers.py` sets `ir_attachment.location=db` first, so the
+photos are stored in the database, as in Gen1 prod.

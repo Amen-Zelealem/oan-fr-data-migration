@@ -1,0 +1,112 @@
+"""Export: Gen1's photos (read only) -> image files + manifest.csv + issues.csv."""
+import csv
+import hashlib
+import os
+import time
+from pathlib import Path
+
+from . import die, log
+from .image import to_image
+from .manifest import HEADER, Photo, gen2_ids, object_key, row_of, save_summary, write_csv
+
+# Same farmers as farmer_profile/source.py
+IN_SCOPE = "p.is_registrant AND NOT p.is_group AND p.active"
+# image_1920 is the original; image_1024..image_128 are Odoo's resized copies
+PHOTOS = """
+SELECT DISTINCT ON (p.id) p.id, p.farmer_id, a.id, a.mimetype, a.checksum, a.store_fname, a.db_datas, a.write_date
+  FROM res_partner p
+  JOIN ir_attachment a ON a.res_model = 'res.partner' AND a.res_field = 'image_1920' AND a.res_id = p.id
+ WHERE {scope}
+ ORDER BY p.id, a.id DESC
+"""
+
+
+def read_raw(db_datas, store_fname, filestore):
+    """(bytes, where), or (None, why not)."""
+    if db_datas is not None:
+        return bytes(db_datas), "db"
+    if store_fname and filestore and (filestore / store_fname).is_file():
+        return (filestore / store_fname).read_bytes(), "filestore"
+    if store_fname:
+        return None, f"filestore {store_fname}" + ("" if filestore else " (no --filestore)")
+    return None, "nothing stored"
+
+
+def problem(raw, where, checksum, mimetype):
+    """(issue, detail) if the stored value cannot be exported, else None."""
+    if raw is None:
+        return "no_data", where
+    if not raw:
+        return "empty", f"0 bytes in {where}"
+    if checksum and hashlib.sha1(raw).hexdigest() != checksum:  # Odoo's SHA-1 of what it stored
+        return "checksum_mismatch", f"stored {checksum}, read {hashlib.sha1(raw).hexdigest()}"
+    return None
+
+
+def export(a, run: Path, on_photo=None) -> int:
+    """Streams the photos into files; on_photo(photo, bytes) gets each one as it is written."""
+    import psycopg2
+
+    dsn = os.environ.get("SOURCE_DSN") or die("SOURCE_DSN is not set")
+    prefix = os.environ.get("PHOTO_PREFIX", "farmer-profile/photo/")
+    filestore = Path(a.filestore) if a.filestore else None
+    scope, params = IN_SCOPE, []
+    if a.ids:
+        scope += " AND p.id = ANY(%s)"
+        params.append([int(i) for i in a.ids])
+    sql = PHOTOS.format(scope=scope) + (" LIMIT %s" if a.limit else "")
+
+    try:
+        conn = psycopg2.connect(dsn)
+    except psycopg2.Error as e:
+        die(f"source database: {e}")
+    conn.set_session(readonly=True)
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM res_partner p WHERE {scope}", params)
+        farmers = cur.fetchone()[0]
+
+    started, n, size, issues = time.monotonic(), 0, 0, []
+    counts = {"db": 0, "filestore": 0, "base64": 0}
+    made = set()
+    with open(run / "manifest.csv", "w", newline="", encoding="utf-8") as mf, \
+            conn.cursor(name="gen1_photos") as cur:  # server-side cursor: streams, never all in memory
+        manifest = csv.writer(mf)
+        manifest.writerow(HEADER)
+        cur.itersize = 500
+        cur.execute(sql, params + ([a.limit] if a.limit else []))
+        for pid, farmer_id, att_id, mimetype, checksum, store_fname, db_datas, write_date in cur:
+            raw, where = read_raw(db_datas, store_fname, filestore)
+            issue = problem(raw, where, checksum, mimetype)
+            image = None if issue else to_image(raw)
+            if not issue and not image:
+                issue = "not_an_image", f"mimetype {mimetype}, starts {raw[:16].hex()}"
+            if issue:
+                issues.append((pid, farmer_id or "", att_id, *issue))
+                continue
+
+            data, ext, ctype, was_b64 = image
+            key = object_key(prefix, pid, ext)
+            path = run / "photos" / key
+            if path.parent not in made:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                made.add(path.parent)
+            path.write_bytes(data)
+            photo = Photo(pid, farmer_id or "", att_id, *gen2_ids(pid), key, f"photos/{key}", ctype, len(data),
+                          hashlib.md5(data).hexdigest(), hashlib.sha256(data).hexdigest(), where, was_b64,
+                          write_date.isoformat() if write_date else "")
+            manifest.writerow(row_of(photo))
+            if on_photo:
+                on_photo(photo, data)
+            n, size = n + 1, size + len(data)
+            counts[where] += 1
+            counts["base64"] += was_b64
+            if n % 5000 == 0:
+                log(f"exported {n}")
+    conn.close()
+
+    write_csv(run / "issues.csv", issues, ["partner_id", "farmer_id", "attachment_id", "issue", "detail"])
+    save_summary(run, "export", {
+        "farmers_in_scope": farmers, "with_photo_row": n + len(issues), "exported": n, "bytes": size,
+        "from_db": counts["db"], "from_filestore": counts["filestore"], "decoded_from_base64": counts["base64"],
+        "issues": len(issues), "seconds": round(time.monotonic() - started, 1)})
+    return 1 if issues else 0
