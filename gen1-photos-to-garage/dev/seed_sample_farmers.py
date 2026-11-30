@@ -1,7 +1,7 @@
 """Local testing only: adds sample farmers with photos to a farmer profile (Odoo) over XML-RPC.
 Photos are stored in the database (ir_attachment.location=db), as in Gen1 prod. Rerunnable.
 
-  python seed_sample_farmers.py IMAGE [IMAGE ...] [--url ...] [--db ...] [--user ...] [--password ...]
+  python seed_sample_farmers.py [IMAGE ...] [--url ...] [--db ...] [--user ...] [--password ...]
 """
 import argparse
 import base64
@@ -21,12 +21,13 @@ SAMPLES = [
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("images", nargs="+", type=Path)
+    ap.add_argument("images", nargs="*", type=Path, help="default: dev/sample-images/*")
     ap.add_argument("--url", default="http://localhost:8069")
     ap.add_argument("--db", default="socialregistrydb")
     ap.add_argument("--user", default="admin")
     ap.add_argument("--password", default="admin")
     a = ap.parse_args()
+    a.images = a.images or sorted((Path(__file__).parent / "sample-images").iterdir())
     if len(a.images) > len(SAMPLES):
         sys.exit(f"at most {len(SAMPLES)} images")
 
@@ -65,7 +66,16 @@ def main():
             pid, verb = found[0], "updated"
         else:
             pid, verb = call("res.partner", "create", values), "created"
-        print(f"{verb} farmer {pid} {values['name']} with photo {image.name}")
+
+        if not call("res.partner", "read", [pid], fields=["unique_id"])[0]["unique_id"]:
+            call("res.partner", "write", [pid], {"unique_id": f"{9_000_000_000 + pid}"})
+        tasks = call("g2p.que.background.task", "search",
+                     [["worker_type", "=", "id_generation_request_worker"], ["task_status", "=", "PENDING"]])
+        for t in call("g2p.que.background.task", "read", tasks, fields=["worker_payload"]):
+            if (t["worker_payload"] or {}).get("registrant_id") == pid:
+                call("g2p.que.background.task", "write", [t["id"]], {"task_status": "COMPLETED"})
+        farmer_id = call("res.partner", "read", [pid], fields=["farmer_id"])[0]["farmer_id"]
+        print(f"{verb} farmer {pid} {farmer_id} {values['name']} with photo {image.name}")
 
 
 if __name__ == "__main__":

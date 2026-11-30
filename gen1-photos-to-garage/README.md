@@ -19,7 +19,11 @@ gen1_photos/
   garage.py                 Garage: listing, parallel upload, check
   manifest.py               the run folder's files
 tests/                      unit tests, and test_local.sh (end to end)
-dev/seed_sample_farmers.py  local testing only: sample farmers with photos
+dev/                        local testing only:
+  seed_sample_farmers.py    sample farmers with photos in a local farmer profile
+  sample-images/            the photos it uses by default
+  demo.sh                   seed + run + check + proof, in one command
+  prove.py                  independent proof of a run (writes proof.html)
 ```
 
 ## Where Gen1 keeps a photo
@@ -141,14 +145,22 @@ it finishes.
 
 ### Trying it on a local farmer profile
 
-With the farmer profile running locally (Odoo on `localhost:8069`):
+With the farmer profile running locally (Odoo on `localhost:8069`, database in
+the `fp-db` container) and Docker:
 
 ```sh
-python dev/seed_sample_farmers.py photo1.jpg photo2.webp photo3.png
-SOURCE_DSN="host=localhost port=5433 dbname=socialregistrydb user=... password=..." \
-GARAGE_ENDPOINT=... GARAGE_ACCESS_KEY_ID=... GARAGE_SECRET_ACCESS_KEY=... \
-python photos_to_garage.py run
+./dev/demo.sh               # with dev/sample-images
+./dev/demo.sh DIR           # with the images in DIR
 ```
 
-`dev/seed_sample_farmers.py` sets `ir_attachment.location=db` first, so the
-photos are stored in the database, as in Gen1 prod.
+It seeds one sample farmer per image (`dev/seed_sample_farmers.py`), starts a
+throwaway Garage, runs `photos_to_garage.py run` and `check`, then
+`dev/prove.py`. The proof shares no code with the tool: PostgreSQL hashes each
+stored photo itself, every object is downloaded back from Garage, opened as an
+image and matched to the original file. The run folder, with `proof.html`,
+is copied to `out/`.
+
+The seeder sets `ir_attachment.location=db` first, so the photos are stored in
+the database, as in Gen1 prod. The local stack has no ID generator, so it also
+gives each farmer a 10-digit `unique_id`; Odoo then computes
+`farmer_id = "FR-" + unique_id` itself.
