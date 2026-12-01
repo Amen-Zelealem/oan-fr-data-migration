@@ -83,3 +83,22 @@ def test_a_later_approval_is_brought(world):
     assert world.one("SELECT count(*) FROM migration.change WHERE action = 'ACTIVE_AGAIN'") > 0
     code, out = world.verify()
     assert code == 0, out[-3000:]
+
+
+def test_the_report_counts_the_registry_columns(world):
+    """inventory.target_columns() finds the migration's records through migrated_record: after a run that
+    writes, the report's column coverage counts them (a local named like tracking.mine once hid it)."""
+    from sqlalchemy import create_engine
+    from farmer_profile import inventory
+    world.farmers(2)
+    code, out = world.migrate()
+    assert code == 0, out[-3000:]
+    engine = create_engine(world.env["TARGET_DSN"])
+    try:
+        rows = {(r["register"], r["column"]): r for r in inventory.target_columns(engine)}
+    finally:
+        engine.dispose()
+    assert (rows[("Farmer", "first_name")]["migrated_rows"], rows[("Farmer", "first_name")]["rows_with_value"]) == (2, 2)
+    assert rows[("Land", "land_size")]["rows_with_value"] == 4
+    # and in the run's own report
+    assert "the registry's columns could not be read" not in out

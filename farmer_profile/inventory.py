@@ -144,8 +144,8 @@ def target_columns(engine, written=None) -> list[dict]:
                 row = conn.execute(text(f"SELECT {', '.join(parts)} FROM {table} r WHERE {mine('r')}")).one()
                 total, filled = row[0], dict(zip(cols, row[1:]))
             else:
-                mine = written.get(register, {"rows": 0, "columns": {}})
-                total, filled = mine["rows"], {c: mine["columns"].get(c, 0) for c in cols}
+                counted = written.get(register, {"rows": 0, "columns": {}})
+                total, filled = counted["rows"], {c: counted["columns"].get(c, 0) for c in cols}
             for column in cols:
                 sources = F.sources_of(register, column)
                 status, how = F.target_status(register, column, sources)
