@@ -11,6 +11,8 @@
 # purge) and changes nothing in MinIO, except 'copyback', which is for a rollback.
 # It never replaces a file that is newer in Garage (--update), so a catchup after
 # the switch cannot overwrite a document the farmer profile wrote to Garage.
+# copyback works the same way in the other direction: it never replaces a file that
+# is newer in MinIO.
 #
 #   ./move_to_garage.sh size            count files and bytes on both sides
 #   ./move_to_garage.sh copy            copy every document (safe to stop and run again)
@@ -75,14 +77,15 @@ list() {
 copyback() {   # $1 = hours: Garage -> MinIO, only after a rollback to MinIO
   local hours="$1" log="$LOGS/$STAMP-copyback-${1}h.log"
   echo "ROLLBACK: copy the files added to $DST in the last $hours hours back to $SRC."
-  echo "This writes to MinIO: it only adds files MinIO does not have. It never overwrites or deletes."
+  echo "This writes to MinIO: files MinIO does not have, and files newer in Garage (written again under the"
+  echo "same key after the switch). It never replaces a file that is newer in MinIO, and never deletes."
   if [ "${YES:-}" != "1" ]; then
     read -r -p "Type yes to go on: " answer
     [ "$answer" = "yes" ] || { echo "Stopped: nothing copied."; exit 1; }
   fi
   local extra=()
   [ -n "$BWLIMIT" ] && extra+=(--bwlimit "$BWLIMIT")
-  if rc copy "$DST" "$SRC" "${common[@]}" -M --ignore-existing --max-age "${hours}h" --transfers "$TRANSFERS" \
+  if rc copy "$DST" "$SRC" "${common[@]}" -M --update --max-age "${hours}h" --transfers "$TRANSFERS" \
         --checkers "$CHECKERS" "${extra[@]}" --log-file "$log"; then
     echo "Copy back finished without errors; log: $log"
   else

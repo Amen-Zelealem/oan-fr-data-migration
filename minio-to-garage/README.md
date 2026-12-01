@@ -8,7 +8,7 @@ It runs in two parts:
 
 - **Part A, copy** (`move_to_garage.sh`): copies the bucket to Garage under the
   same keys, and compares every file. It never deletes anything and never changes
-  MinIO (except `copyback`, which only adds files and is for a rollback).
+  MinIO (except `copyback`, which is for a rollback and never replaces a newer file in MinIO).
 - **Part B, record mapping** (`map_documents.py`): after the database migration,
   registers each copied file as a Gen2 document under its MinIO key, links it to
   its land or farmer, and keeps the old MinIO reference (the Gen1 `storage_file`
@@ -50,8 +50,10 @@ Order during the move: `size` and `list` (baseline) → `copy` (off-hours) → `
 (must show 0 missing, 0 different) → `catchup` once a day until the switch → on
 switch day: `catchup`, switch the farmer profile to Garage, `catchup` again, final `check`.
 
-`copyback` asks for `yes` first (or `YES=1`). It only adds files MinIO does not
-have; it never overwrites or deletes.
+`copyback` asks for `yes` first (or `YES=1`). It copies the files added to Garage in
+the last HOURS that MinIO does not have, and the ones written again in Garage under
+the same key after the switch (rclone `--update`: only when Garage's version is
+newer). It never replaces a file that is newer in MinIO, and never deletes.
 
 The copy never replaces a file that is newer in Garage (rclone `--update`), so the
 `catchup` after the switch cannot overwrite a document the farmer profile has

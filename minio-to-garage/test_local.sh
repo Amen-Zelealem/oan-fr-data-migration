@@ -125,14 +125,22 @@ if grep -rq -- "$MP\|$GS" "$W/logs"; then bad "a secret appears in the logs"; el
 # 8. list: every MinIO object, for the baseline
 M list >/dev/null && n=$(grep -c '"Path"' "$(ls "$W"/logs/*-minio-list.json | tail -1)") || n=0
 [ "$n" -eq 2003 ] && ok "list has all 2003 MinIO objects" || bad "list has $n objects"
-# 9. copyback (rollback): asks first; adds files new in Garage; never overwrites MinIO
+# 9. copyback (rollback): asks first; brings back files new in Garage and files written again in Garage
+#    under a key MinIO has; never replaces a file that is newer in MinIO
 head -c 6000 /dev/urandom > "$W/after-switch.webp"; rc copyto "$W/after-switch.webp" garage:documents/land-certificate-2004-102004.webp
+K30=land-certificate-30-100030.webp   # the farmer uploads a new certificate after the switch: Garage is newer
+head -c 6100 /dev/urandom > "$W/garage-new-30.webp"; rc copyto "$W/garage-new-30.webp" "garage:documents/$K30"
+K40=land-certificate-40-100040.webp   # Garage written first, then a newer version in MinIO
+head -c 6200 /dev/urandom > "$W/garage-old-40.webp"; rc copyto "$W/garage-old-40.webp" "garage:documents/$K40"
+sleep 2
+head -c 6300 /dev/urandom > "$W/minio-new-40.webp"; rc copyto "$W/minio-new-40.webp" "old:documents/$K40"
 if echo no | M copyback 1 >/dev/null 2>&1; then bad "copyback should stop without yes"; else ok "copyback stops unless told yes"; fi
-good10=$(rc md5sum old:documents/land-certificate-10-100010.webp | cut -d' ' -f1)
 YES=1 M copyback 1 >/dev/null && ok "copyback finished" || bad "copyback failed"
 rc lsf old:documents/land-certificate-2004-102004.webp | grep -q . && ok "a file added to Garage after the switch is back in MinIO" || bad "file not copied back"
-[ "$(rc md5sum old:documents/land-certificate-10-100010.webp | cut -d' ' -f1)" = "$good10" ] \
-  && ok "copyback does not overwrite a MinIO file (the damaged Garage copy stays out)" || bad "copyback overwrote a MinIO file"
+rc cat "old:documents/$K30" | cmp -s - "$W/garage-new-30.webp" \
+  && ok "a file written again in Garage under a key MinIO has is copied back (Garage newer)" || bad "the newer Garage version was not copied back"
+rc cat "old:documents/$K40" | cmp -s - "$W/minio-new-40.webp" \
+  && ok "copyback never replaces a file that is newer in MinIO" || bad "copyback replaced a newer MinIO file"
 M size
 
 echo "RESULT: $pass passed, $fail failed"
