@@ -8,8 +8,9 @@ can be checked against its record after the migration.
 
   python map_documents.py plan              build the document map; writes nothing to Gen2
   python map_documents.py apply             register the documents in Gen2 and link them to the records
-  python map_documents.py fix-types         set the image type on Garage objects stored as binary/octet-stream
-  python map_documents.py validate [--sample N]   check every linked document against its record
+  python map_documents.py fix-types         give each linked Garage object the type Gen1 recorded, where it differs
+  python map_documents.py validate [--sample N]   check every linked document against its record; fails
+                                            while a Gen1 reference in scope is not linked
   python map_documents.py evidence FR-...   one farmer, from Gen1 through MinIO and Garage to Gen2
 
 Settings (environment or .env next to this script, as in the database migration):
@@ -50,6 +51,8 @@ CATEGORY_BY_TAG = {"land certificate": "land_document"}
 DEFAULT_CATEGORY = "other_document"
 
 LINKED = "ok"  # the only status that is linked in Gen2
+# Not linked by decision: validate passes with them. Every other status that is not ok is still to resolve.
+OUT_OF_SCOPE = ("inactive", "not_image")
 
 MAP_COLUMNS = [
     "entity", "gen1_record_id", "functional_record_id", "gen2_internal_record_id", "document_kind", "label",
@@ -189,9 +192,15 @@ class Store:
         return digest.hexdigest()
 
     def set_type(self, key, content_type):
-        """Change only the object's content type: a copy onto itself, in this store only."""
+        """Change only the object's content type: a copy onto itself, in this store only. Its metadata is
+        kept, rclone's saved file date (mtime) included, so catchup, --update and copyback still see the
+        file's own date and not the time of this copy."""
+        h = self.client.head_object(Bucket=self.bucket, Key=key)
+        extra = {k: h[k] for k in ("ContentDisposition", "ContentEncoding", "ContentLanguage",
+                                   "CacheControl", "Expires") if k in h}
         self.client.copy_object(Bucket=self.bucket, Key=key, CopySource={"Bucket": self.bucket, "Key": key},
-                                ContentType=content_type, MetadataDirective="REPLACE")
+                                ContentType=content_type, MetadataDirective="REPLACE",
+                                Metadata=h.get("Metadata", {}), **extra)
 
 
 def document_id(storage_file_id):
@@ -247,10 +256,45 @@ def gen2_ids(dst):
     return migrated, fr
 
 
+def gen2_slots(dst):
+    """The farmer documents section as Gen2 has it: (farmer, document) -> slot, and farmer -> the slots in use."""
+    have, used = {}, collections.defaultdict(set)
+    for r in rows(dst, "SELECT internal_record_id, document_id, label FROM g2p_register_section_documents "
+                       "WHERE section_id = %s", (SECTION,)):
+        have[(r["internal_record_id"], r["document_id"])] = r["label"]
+        used[r["internal_record_id"]].add(r["label"])
+    return have, used
+
+
+def assign_slots(out, have, used):
+    """A file that is already in a slot keeps it. Only a file never linked takes a slot: the first free
+    one of its category, not held by any document in Gen2 (one linked earlier and since archived in
+    Gen1, or one added in Gen2). So a file's slot does not change when another file's status does."""
+    farmer_rows = [r for r in out if r["entity"] == "farmer" and r["status"] == LINKED]
+    new = []
+    for r in farmer_rows:
+        label = have.get((r["gen2_internal_record_id"], r["gen2_document_id"]))
+        if label:
+            r["label"] = label
+        else:
+            new.append(r)
+    for r in new:  # in Gen1 file id order
+        taken = used[r["gen2_internal_record_id"]]
+        kind = r["document_kind"]
+        free = next((f"{kind}_{n}" for n in range(1, SLOTS + 1) if f"{kind}_{n}" not in taken), None)
+        if free is None:
+            r.update(status="over_slots", label=None,
+                     note=f"no free {kind} slot: Gen2 shows {SLOTS} per category")
+        else:
+            r["label"] = free
+            taken.add(free)
+
+
 def build_map(src, dst, minio, garage):
     """Every Gen1 document reference as a document map row, plus the MinIO objects no Gen1 file names."""
     files = gen1_files(src)
     migrated, fr = gen2_ids(dst)
+    have, used = gen2_slots(dst)
     in_minio, in_garage = minio.listing(), garage.listing()
     bucket = minio.bucket
 
@@ -264,7 +308,7 @@ def build_map(src, dst, minio, garage):
             kind = next((CATEGORY_BY_TAG[t] for t in tags if t in CATEGORY_BY_TAG), DEFAULT_CATEGORY)
             refs.append(("farmer", f["registrant_id"], f["registrant_id"], f["id"], kind, None))
 
-    out, slots = [], collections.Counter()
+    out = []
     for entity, record_id, farmer_id, file_id, kind, provided in refs:
         f = files.get(file_id)
         gen2_farmer = migrated.get(("farmer", farmer_id))
@@ -296,16 +340,11 @@ def build_map(src, dst, minio, garage):
             row.update(status="differs", note=f"size in Garage {garage_size}, in Gen1 {f['file_size']}")
         else:
             row["status"] = LINKED
-        if entity == "farmer" and row["status"] == LINKED:
-            slots[(record_id, kind)] += 1
-            n = slots[(record_id, kind)]
-            row["label"] = f"{kind}_{n}"
-            if n > SLOTS:
-                row.update(status="over_slots", label=None,
-                           note=f"more than {SLOTS} {kind} files: Gen2 shows {SLOTS} per category")
         if entity == "land" and row["status"] == LINKED and provided is False:
             row["note"] = "Gen1 had certficate_provided = false: set to true, as Gen2 does for a land with a file"
         out.append(row)
+
+    assign_slots(out, have, used)
 
     known = {f["key"] for f in files.values()}
     orphans = [{"minio_bucket": bucket, "minio_key": k, "size": s, "status": "orphan",
@@ -462,8 +501,8 @@ def cmd_validate(args):
     lands = {r["internal_record_id"]: r["certificate_storage_id"] for r in rows(
         dst, "SELECT internal_record_id, certificate_storage_id FROM g2p_register_lands "
              "WHERE internal_record_id = ANY(%s)", ([r["gen2_internal_record_id"] for r in sample if r["entity"] == "land"],))}
-    sections = {(r["internal_record_id"], r["document_id"]) for r in rows(
-        dst, "SELECT internal_record_id, document_id FROM g2p_register_section_documents "
+    sections = {(r["internal_record_id"], r["document_id"]): r["label"] for r in rows(
+        dst, "SELECT internal_record_id, document_id, label FROM g2p_register_section_documents "
              "WHERE section_id = %s AND internal_record_id = ANY(%s)",
         (SECTION, [r["gen2_internal_record_id"] for r in sample if r["entity"] == "farmer"]))}
 
@@ -476,8 +515,12 @@ def cmd_validate(args):
             problems.append(f"Gen2 document points at {doc['bucket']}/{doc['document_store_id']}")
         if r["entity"] == "land" and lands.get(r["gen2_internal_record_id"]) != r["gen2_document_id"]:
             problems.append("the land's certificate_storage_id is not this document")
-        if r["entity"] == "farmer" and (r["gen2_internal_record_id"], r["gen2_document_id"]) not in sections:
-            problems.append("not in the farmer's documents section")
+        if r["entity"] == "farmer":
+            slot = sections.get((r["gen2_internal_record_id"], r["gen2_document_id"]))
+            if slot is None:
+                problems.append("not in the farmer's documents section")
+            elif slot != r["label"]:
+                problems.append(f"in slot {slot} in Gen2, the map says {r['label']}")
         h = garage.head(r["garage_key"])
         if h is None:
             problems.append("object not in Garage")
@@ -493,7 +536,7 @@ def cmd_validate(args):
     results = parallel(check, sample)
 
     # Both ways: every Gen1 reference has a map row, every map row has a Gen1 reference
-    current, _, _ = build_map(src, dst, minio, garage)
+    current, orphans, _ = build_map(src, dst, minio, garage)
     gen1 = {(r["entity"], r["gen1_record_id"], r["gen1_storage_file_id"]) for r in current}
     mapped = {(r["entity"], r["gen1_record_id"], r["gen1_storage_file_id"]) for r in stored}
     not_mapped, no_ref = sorted(gen1 - mapped), sorted(mapped - gen1)
@@ -505,15 +548,22 @@ def cmd_validate(args):
               [dict(zip(["entity", "gen1_record_id", "gen1_storage_file_id"], k), problem="map row with no Gen1 reference")
                for k in no_ref])
     failed = [x for x in results if x["result"] == "FAIL"]
-    others = collections.Counter(r["status"] for r in stored if r["status"] != LINKED)
-    print(f"Validated {len(results)} of {len(linked)} linked documents"
-          f"{' (sample)' if len(results) < len(linked) else ''}: {len(results) - len(failed)} pass, {len(failed)} fail.")
+    # Every reference in scope must be linked: a pass means every Gen1 file is in Gen2, and right
+    out_of_scope = collections.Counter(r["status"] for r in stored if r["status"] in OUT_OF_SCOPE)
+    if orphans:
+        out_of_scope["orphan"] = len(orphans)
+    to_resolve = [r for r in stored if r["status"] != LINKED and r["status"] not in OUT_OF_SCOPE]
+    write_csv(os.path.join(folder, "to-resolve.csv"), MAP_COLUMNS, to_resolve)
+    pending = collections.Counter(r["status"] for r in to_resolve)
+    print(f"Linked and checked: {len(results)} of {len(linked)}{' (sample)' if len(results) < len(linked) else ''}: "
+          f"{len(results) - len(failed)} pass, {len(failed)} fail.")
+    print("Out of scope (not linked by decision): "
+          + (", ".join(f"{k} {v}" for k, v in sorted(out_of_scope.items())) or "none"))
+    print("Still to resolve: " + (", ".join(f"{k} {v}" for k, v in sorted(pending.items())) or "none")
+          + ("  (to-resolve.csv: resolve them, then apply again)" if pending else ""))
     print(f"Gen1 references not in the map: {len(not_mapped)}   map rows with no Gen1 reference: {len(no_ref)}")
-    if others:
-        print("Not linked, by status (see the apply run's to-resolve.csv): "
-              + ", ".join(f"{k} {v}" for k, v in sorted(others.items())))
-    print(f"Reports: {folder}/validate.csv, not-in-map.csv")
-    clean = not failed and not not_mapped and not no_ref
+    print(f"Reports: {folder}/validate.csv, to-resolve.csv, not-in-map.csv")
+    clean = not failed and not not_mapped and not no_ref and not to_resolve
     print("Validation passed." if clean else "Validation FAILED.")
     return 0 if clean else 1
 
@@ -621,7 +671,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("plan", help="build the document map; write nothing to Gen2")
     sub.add_parser("apply", help="register the documents in Gen2 and link them to their records")
-    sub.add_parser("fix-types", help="set the image type on Garage objects stored as binary/octet-stream")
+    sub.add_parser("fix-types", help="give each linked Garage object the type Gen1 recorded, where it differs")
     v = sub.add_parser("validate", help="check every linked document against its record")
     v.add_argument("--sample", type=int, help="check N random linked documents (the full both-ways check still runs)")
     e = sub.add_parser("evidence", help="one farmer from Gen1 through MinIO and Garage to Gen2")

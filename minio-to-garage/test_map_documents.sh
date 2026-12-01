@@ -85,6 +85,7 @@ mk() { head -c "$2" /dev/urandom > "$W/files/$1"; }
 mk 1754211609235-101.jpg 40000; mk 1754211609300-102.webp 30000; mk 1724754653267-103.jpg 20000
 mk 1754211609400-104.jpg 10000; mk 1754211609500-105.pdf 15000; mk 1754211609600-106.jpg 25000
 mk 1754211609700-107.jpg 12000; mk 1754211609800-108.jpg 18000; mk 1754211609900-109.jpg 22000
+mk 1754211610000-110.jpg 14000; mk 1754211610100-111.jpg 16000; mk 1754211610200-112.jpg 11000
 mk orphan-999.jpg 5000
 meta() { local f="$W/files/$1"; echo "$(stat -c %s "$f"), '$(sha1sum "$f" | cut -d' ' -f1)'"; }
 
@@ -109,7 +110,9 @@ INSERT INTO storage_file VALUES
  (106, '1754211609600.jpg', '1754211609600-106.jpg', $(meta 1754211609600-106.jpg), 'image/jpeg', true, false, 1, '2025-09-24 10:04', NULL, 1),
  (107, '1754211609700.jpg', '1754211609700-107.jpg', $(meta 1754211609700-107.jpg), 'image/jpeg', true, false, 2, '2025-09-24 10:05', 2, 1),
  (108, '1754211609800.jpg', '1754211609800-108.jpg', $(meta 1754211609800-108.jpg), 'image/jpeg', true, false, NULL, '2025-09-24 10:06', 2, 1),
- (109, '1754211609900.jpg', '1754211609900-109.jpg', $(meta 1754211609900-109.jpg), 'image/jpeg', true, false, 3, '2025-09-24 10:07', 2, 1);
+ (109, '1754211609900.jpg', '1754211609900-109.jpg', $(meta 1754211609900-109.jpg), 'image/jpeg', true, false, 3, '2025-09-24 10:07', 2, 1),
+ (110, '1754211610000.jpg', '1754211610000-110.jpg', $(meta 1754211610000-110.jpg), 'image/jpeg', true, false, 3, '2025-09-24 10:08', 2, 1),
+ (111, '1754211610100.jpg', '1754211610100-111.jpg', $(meta 1754211610100-111.jpg), 'image/jpeg', true, false, 3, '2025-09-24 10:09', 2, 1);
 INSERT INTO g2p_document_tag_storage_file_rel VALUES (101, 1), (102, 1), (109, 1);
 INSERT INTO g2p_land_information VALUES (11, 1, 101, true), (12, 1, 103, true), (13, 1, 108, false), (31, 3, 109, false);
 EOF
@@ -133,12 +136,14 @@ EOF
 
 # --- MinIO: every file but 103 (Odoo has it, MinIO does not); 106 stored as binary/octet-stream
 rc mkdir old:documents
-rc copy "$W/files" old:documents --exclude 1724754653267-103.jpg --exclude 1754211609600-106.jpg -q
+rc copy "$W/files" old:documents --exclude 1724754653267-103.jpg --exclude 1754211609600-106.jpg \
+  --exclude 1754211610000-110.jpg --exclude 1754211610200-112.jpg -q
 rc copyto "$W/files/1754211609600-106.jpg" old:documents/1754211609600-106.jpg \
   --header-upload "Content-Type: binary/octet-stream" -q
 # --- Part A, then a damaged copy of 108 in Garage
 RCLONE="$RCLONE" RCLONE_CONF="$W/rclone.conf" LOG_DIR="$W/logs" "$HERE/move_to_garage.sh" copy >/dev/null
 head -c 999 /dev/urandom > "$W/damaged.jpg"; rc copyto "$W/damaged.jpg" garage:documents/1754211609800-108.jpg -q
+rc copyto "$W/files/1754211610000-110.jpg" old:documents/1754211610000-110.jpg -q   # uploaded after the copy
 
 export SOURCE_DSN="host=127.0.0.1 port=$PG_PORT dbname=gen1 user=postgres password=$PGP"
 export TARGET_DSN="postgresql+psycopg2://postgres:$PGP@127.0.0.1:$PG_PORT/gen2"
@@ -155,10 +160,10 @@ MAP plan >/dev/null && bad "plan should report rows to resolve" || ok "plan repo
 P=$(last plan)
 want=( "land 11 101 ok" "farmer 1 101 ok" "farmer 1 102 ok" "farmer 1 106 ok" "land 31 109 ok" "farmer 3 109 ok"
        "land 12 103 missing_in_minio" "farmer 1 104 inactive" "farmer 1 105 not_image" "farmer 2 107 not_migrated"
-       "land 13 108 differs" )
+       "land 13 108 differs" "farmer 3 110 missing" "farmer 3 111 ok" )
 good=1
 for w in "${want[@]}"; do set -- $w; got=$(status_of "$1" "$2" "$3" "$P"); [ "$got" = "$4" ] || { good=0; echo "  $1 $2 file $3: $got, want $4"; }; done
-[ $good -eq 1 ] && ok "plan gives each reference its status (ok, missing_in_minio, inactive, not_image, not_migrated, differs)" || bad "plan statuses"
+[ $good -eq 1 ] && ok "plan gives each reference its status (ok, missing_in_minio, missing, inactive, not_image, not_migrated, differs)" || bad "plan statuses"
 grep -q "orphan-999.jpg" "$P/orphans.csv" && ok "plan lists the MinIO object with no Gen1 row as orphan" || bad "orphan not listed"
 [ "$(VAL "SELECT count(*) FROM g2p_registry_documents")" = 0 ] && [ -z "$(VAL "SELECT to_regclass('migration.document_map')")" ] \
   && ok "plan writes nothing to Gen2" || bad "plan wrote to Gen2"
@@ -166,7 +171,7 @@ grep -q "orphan-999.jpg" "$P/orphans.csv" && ok "plan lists the MinIO object wit
 # 2. apply: register and link, then again: nothing changes
 MAP apply >/dev/null || true
 docs=$(VAL "SELECT count(*) FROM g2p_registry_documents"); secs=$(VAL "SELECT count(*) FROM g2p_register_section_documents")
-[ "$docs" = 4 ] && [ "$secs" = 4 ] && ok "apply: 4 documents registered, 4 farmer section links" || bad "apply: $docs documents, $secs section links"
+[ "$docs" = 5 ] && [ "$secs" = 5 ] && ok "apply: 5 documents registered, 5 farmer section links" || bad "apply: $docs documents, $secs section links"
 [ "$(VAL "SELECT document_store_id FROM g2p_registry_documents d JOIN g2p_register_lands l ON l.certificate_storage_id = d.document_id WHERE l.internal_record_id = 'L11'")" = "1754211609235-101.jpg" ] \
   && ok "land L11 points at its certificate, stored under the MinIO key" || bad "land L11 certificate"
 [ "$(VAL "SELECT count(*) FROM g2p_register_lands WHERE certificate_storage_id IS NOT NULL")" = 2 ] \
@@ -177,25 +182,48 @@ docs=$(VAL "SELECT count(*) FROM g2p_registry_documents"); secs=$(VAL "SELECT co
   && ok "farmer documents go to Gen2's slots by tag (land_document_N, other_document_N)" || bad "slot labels"
 [ "$(VAL "SELECT created_by FROM g2p_registry_documents WHERE document_store_id = '1754211609235-101.jpg'")" = enumerator1 ] \
   && ok "a document keeps its Gen1 creator" || bad "created_by"
-[ "$(VAL "SELECT count(*) FROM migration.document_map")" = 11 ] && ok "document map: one row per Gen1 reference (11)" || bad "document map rows"
+[ "$(VAL "SELECT count(*) FROM migration.document_map")" = 13 ] && ok "document map: one row per Gen1 reference (13)" || bad "document map rows"
 [ "$(VAL "SELECT gen1_storage_file_id || ' ' || minio_key || ' ' || garage_key || ' ' || functional_record_id FROM migration.document_map WHERE entity = 'land' AND gen1_record_id = 11")" = "101 1754211609235-101.jpg 1754211609235-101.jpg FR-1001" ] \
   && ok "map row keeps the old MinIO reference, the Garage key and the FR- id" || bad "map row content"
 STATE="SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (SELECT d::text AS x FROM g2p_registry_documents d UNION ALL SELECT s::text FROM g2p_register_section_documents s UNION ALL SELECT l::text FROM g2p_register_lands l) q"
 before=$(VAL "$STATE")
 MAP apply >/dev/null || true
 after=$(VAL "$STATE")
-[ "$before" = "$after" ] && [ "$(VAL "SELECT count(*) FROM migration.document_map")" = 11 ] \
+[ "$before" = "$after" ] && [ "$(VAL "SELECT count(*) FROM migration.document_map")" = 13 ] \
   && ok "apply runs again safely: nothing added or changed" || bad "second apply changed something"
 
 # 3. validate before fix-types fails on the generic type; fix-types; validate passes
 MAP validate >/dev/null && bad "validate should fail on binary/octet-stream" || ok "validate fails while a type is binary/octet-stream"
 grep -q "run fix-types" "$(last validate)/validate.csv" && ok "validate names the type problem" || bad "type problem not named"
+mt() { rc lsjson "$1" | grep -o '"ModTime":"[^"]*"'; }
+m106=$(mt garage:documents/1754211609600-106.jpg)
 MAP fix-types >/dev/null && ok "fix-types finished" || bad "fix-types failed"
+[ "$(mt garage:documents/1754211609600-106.jpg)" = "$m106" ] && ok "fix-types keeps the object's file date (mtime)" \
+  || bad "fix-types changed the file date: $(mt garage:documents/1754211609600-106.jpg), was $m106"
 t=$(rc lsjson --metadata old:documents/1754211609600-106.jpg | grep -o '"content-type":"[^"]*"' | head -1)
 g=$(rc lsjson --metadata garage:documents/1754211609600-106.jpg | grep -o '"content-type":"[^"]*"' | head -1)
 [ "$g" = '"content-type":"image/jpeg"' ] && ok "Garage object 106 now image/jpeg" || bad "Garage type: $g"
 [ "$t" = '"content-type":"binary/octet-stream"' ] && ok "MinIO object 106 unchanged" || bad "MinIO type changed: $t"
-MAP validate && ok "validate passes: every linked document matches its record, size and SHA-1" || bad "validate failed after fix-types"
+out=$(MAP validate) && bad "validate should fail while references are not linked" || ok "validate fails while references in scope are not linked"
+echo "$out" | grep -q "Still to resolve: differs 1, missing 1, missing_in_minio 1, not_migrated 1" \
+  && ok "validate lists what is still to resolve" || bad "validate summary: $(echo "$out" | grep 'Still to resolve')"
+echo "$out" | grep -q "Out of scope (not linked by decision): inactive 1, not_image 1, orphan 1" \
+  && ok "validate lists what is out of scope" || bad "out of scope: $(echo "$out" | grep 'Out of scope')"
+# resolve them: 103 found and put in MinIO, a catchup (103, 110), 108 copied again, farmer 2 migrated
+rc copyto "$W/files/1724754653267-103.jpg" old:documents/1724754653267-103.jpg -q
+RCLONE="$RCLONE" RCLONE_CONF="$W/rclone.conf" LOG_DIR="$W/logs" "$HERE/move_to_garage.sh" catchup 1 >/dev/null
+rc copyto "$W/files/1754211609800-108.jpg" garage:documents/1754211609800-108.jpg -q
+echo "INSERT INTO g2p_register_farmers VALUES ('F2', 'FR-1002'); INSERT INTO migration.migrated_record VALUES ('farmer', 2, 'F2', 'solo-2');" | SQL gen2
+MAP apply >/dev/null || true
+MAP fix-types >/dev/null || true
+[ "$(VAL "SELECT string_agg(s.document_id || '=' || s.label, ',' ORDER BY s.label) FROM g2p_register_section_documents s JOIN migration.document_map m ON m.gen2_document_id = s.document_id AND m.entity = 'farmer' WHERE s.internal_record_id = 'F3'")" = \
+  "$(VAL "SELECT string_agg(gen2_document_id || '=' || label, ',' ORDER BY label) FROM migration.document_map WHERE entity = 'farmer' AND gen1_record_id = 3 AND status = 'ok'")" ] \
+  && [ "$(VAL "SELECT label FROM migration.document_map WHERE gen1_storage_file_id = 111 AND entity = 'farmer'")" = other_document_1 ] \
+  && [ "$(VAL "SELECT label FROM migration.document_map WHERE gen1_storage_file_id = 110 AND entity = 'farmer'")" = other_document_2 ] \
+  && ok "after a catchup, a file linked before keeps its slot (111 other_document_1) and the new one takes the next (110 other_document_2)" \
+  || bad "slots after the catchup: $(VAL "SELECT string_agg(gen1_storage_file_id || ':' || coalesce(label, '-') || ':' || status, ' ') FROM migration.document_map WHERE gen1_record_id = 3 AND entity = 'farmer'") | Gen2: $(VAL "SELECT string_agg(document_id || '=' || label, ',' ORDER BY label) FROM g2p_register_section_documents WHERE internal_record_id = 'F3'")"
+[ "$(VAL "SELECT count(*) FROM migration.document_map WHERE status = 'slot_taken'")" = 0 ] && ok "no file is slot_taken" || bad "slot_taken rows"
+MAP validate && ok "validate passes once every reference in scope is linked and matches its record, size and SHA-1" || bad "validate failed after resolving"
 MAP validate --sample 2 >/dev/null && ok "validate --sample 2 passes" || bad "validate --sample failed"
 
 # 4. evidence for one farmer
@@ -215,7 +243,39 @@ echo "INSERT INTO g2p_land_information VALUES (14, 1, 102, true);" | SQL gen1
 MAP validate >/dev/null || true
 grep -q "Gen1 reference with no map row" "$(last validate)/not-in-map.csv" && ok "validate reports a Gen1 reference missing from the map" || bad "missing reference not reported"
 
-# 7. settings errors exit 2; no secret in the logs
+# 7. a file archived in Gen1 after it was linked: the files after it keep their slots
+echo "UPDATE storage_file SET active = false WHERE id = 111;" | SQL gen1
+MAP apply >/dev/null || true
+[ "$(VAL "SELECT s.label FROM g2p_register_section_documents s JOIN migration.document_map m ON m.gen2_document_id = s.document_id WHERE m.gen1_storage_file_id = 110 AND m.entity = 'farmer'")" = other_document_2 ] \
+  && [ "$(VAL "SELECT label || ' ' || status FROM migration.document_map WHERE gen1_storage_file_id = 110 AND entity = 'farmer'")" = "other_document_2 ok" ] \
+  && [ "$(VAL "SELECT count(*) FROM migration.document_map WHERE status = 'slot_taken'")" = 0 ] \
+  && ok "a file archived in Gen1 does not move the others: 110 stays in other_document_2" \
+  || bad "slots after archiving: map $(VAL "SELECT string_agg(gen1_storage_file_id || ':' || coalesce(label, '-') || ':' || status, ' ') FROM migration.document_map WHERE gen1_record_id = 3 AND entity = 'farmer'") | Gen2 $(VAL "SELECT string_agg(label, ',' ORDER BY label) FROM g2p_register_section_documents WHERE internal_record_id = 'F3'")"
+
+# 8. validate checks the slot, not only that the file is in the section
+echo "UPDATE g2p_register_section_documents SET label = 'land_document_3' WHERE internal_record_id = 'F3' AND label = 'land_document_1';" | SQL gen2
+MAP validate >/dev/null || true
+grep "1754211609900-109.jpg" "$(last validate)/validate.csv" | grep -q "in slot land_document_3 in Gen2, the map says land_document_1" \
+  && ok "validate catches a document in the wrong slot" || bad "wrong slot not caught"
+echo "UPDATE g2p_register_section_documents SET label = 'land_document_1' WHERE internal_record_id = 'F3' AND label = 'land_document_3';" | SQL gen2
+
+# 9. fix-types keeps the file date, so a catchup still brings a newer version from MinIO
+echo "INSERT INTO storage_file VALUES (112, '1754211610200.jpg', '1754211610200-112.jpg', $(meta 1754211610200-112.jpg), 'image/jpeg', true, false, 3, '2025-09-24 10:10', 2, 1);" | SQL gen1
+rc copyto "$W/files/1754211610200-112.jpg" old:documents/1754211610200-112.jpg --header-upload "Content-Type: binary/octet-stream" -q
+RCLONE="$RCLONE" RCLONE_CONF="$W/rclone.conf" LOG_DIR="$W/logs" "$HERE/move_to_garage.sh" catchup 1 >/dev/null
+MAP apply >/dev/null || true
+m112=$(mt garage:documents/1754211610200-112.jpg)
+sleep 2
+head -c 11500 /dev/urandom > "$W/newer-112.jpg"; rc copyto "$W/newer-112.jpg" old:documents/1754211610200-112.jpg \
+  --header-upload "Content-Type: binary/octet-stream" -q   # a newer version in MinIO, before fix-types runs
+sleep 2
+MAP fix-types >/dev/null || true
+[ "$(mt garage:documents/1754211610200-112.jpg)" = "$m112" ] && ok "fix-types keeps the file date of a re-typed object" || bad "fix-types changed the file date of 112"
+RCLONE="$RCLONE" RCLONE_CONF="$W/rclone.conf" LOG_DIR="$W/logs" "$HERE/move_to_garage.sh" catchup 1 >/dev/null
+rc cat garage:documents/1754211610200-112.jpg | cmp -s - "$W/newer-112.jpg" \
+  && ok "after fix-types, a catchup still brings the newer version from MinIO" || bad "catchup skipped the newer MinIO version"
+
+# 10. settings errors exit 2; no secret in the logs
 code=0; SOURCE_DSN= MAP plan >/dev/null 2>&1 || code=$?; [ $code -eq 2 ] && ok "missing setting: exit 2" || bad "missing setting: exit $code"
 if grep -rq -- "$MP\|$GS\|$PGP" "$W/logs"; then bad "a secret appears in the logs"; else ok "no secret in the logs"; fi
 

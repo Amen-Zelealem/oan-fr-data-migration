@@ -72,13 +72,28 @@ the copy. Gen1 and MinIO are only read.
 ```
 python map_documents.py plan              # the document map, with a status per reference; writes nothing
 python map_documents.py apply             # register and link the rows with status ok (safe to run again)
-python map_documents.py fix-types         # Garage objects stored as binary/octet-stream get their image type
+python map_documents.py fix-types         # each linked Garage object gets the type Gen1 recorded, where it differs
 python map_documents.py validate          # every linked document against its record; --sample 100 for DM-10
 python map_documents.py evidence FR-...   # one farmer from Gen1 to Gen2: the evidence report for sign-off
 ```
 
 Order: `plan` → resolve what it lists → `apply` → `fix-types` → `validate`
 (must pass) → `evidence` for the sample farmer.
+
+`validate` passes only when every Gen1 reference in scope is linked and correct:
+each linked document points at its object in Garage, under the right record and in
+its slot, with Gen1's size and SHA-1. `inactive`, `not_image` and `orphan` are out of
+scope by decision; every other status that is not `ok` fails it until it is resolved
+and `apply` is run again. It prints the three groups: linked and checked, out of
+scope, still to resolve (`to-resolve.csv`).
+
+`fix-types` keeps each object's metadata, rclone's saved file date included, so a
+later `catchup`, `--update` or `copyback` still compares the file's own date.
+
+A farmer's file keeps the slot it was linked to on every later run. Only a file
+never linked takes a slot: the first free one of its category. So a file's slot
+does not move when another file's status changes (a catchup brings a missing
+file, a file is archived in Gen1).
 
 What `apply` writes in Gen2, and nothing else:
 
@@ -89,8 +104,8 @@ What `apply` writes in Gen2, and nothing else:
 | `storage_file.registrant_id` (the farmer's documents) | `g2p_register_section_documents`, section `farmer_documents`: tag *Land Certificate* to slots `land_document_1..5`, other files to `other_document_1..5` |
 | — | `migration.document_map`: one row per Gen1 reference, with the old and new reference |
 
-A Gen2 land that already has another certificate, or a slot that already holds
-another file, is not changed: the row is reported (`kept_gen2`, `slot_taken`).
+A Gen2 land that already has another certificate is not changed: the row is
+reported (`kept_gen2`). Slots held by documents added in Gen2 are left alone.
 
 Statuses in the document map:
 
@@ -103,7 +118,7 @@ Statuses in the document map:
 | `not_migrated` | The land or farmer is not in `migrated_record` | No |
 | `inactive` | Archived or marked for deletion in Gen1 | No |
 | `not_image` | Not an image: out of scope | No |
-| `over_slots` | More than 5 files of one category on a farmer | No |
+| `over_slots` | No free slot left in the file's category (Gen2 shows 5 per category) | No |
 | `orphan` | A MinIO object no Gen1 file names (in `orphans.csv`) | No |
 
 Each run writes a folder under `logs/`: `document-map.csv`, `to-resolve.csv`,
