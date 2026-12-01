@@ -9,6 +9,7 @@
 #   ./run.sh verify       check the registry against farmer profile and Master Data
 #   ./run.sh fresh        reset + migrate + verify, in one go
 #   ./run.sh health       how healthy the migration is: health-report.xlsx
+#   ./run.sh history plan|apply|validate|evidence FR-...   farmer profile's record history (AUDIT_DSN)
 #   ./run.sh status       how far the migration is, and what is open
 #   ./run.sh resolve KEY...    conflicts settled: keep the registry as it is for these households
 #   ./run.sh overwrite KEY...  conflicts settled: write farmer profile over the registry's edits
@@ -79,6 +80,7 @@ case "$step" in
     fi
     ;;
   health) "$HERE/dev/py.sh" health "$@" ;;
+  history) "$HERE/dev/py.sh" history "$@" ;;
   status) "$HERE/dev/py.sh" migrate --status ;;
   verify)
     use_local_master_data

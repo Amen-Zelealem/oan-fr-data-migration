@@ -361,7 +361,8 @@ AFTER_LOAD = [
      "queued at the end of the migration for records without one; the registry's ID worker allocates them"),
     ("Completion scores (Farmer)", "g2p_completion_score_computation_queue",
      "queued at the end of the migration, one row per section; the registry's score worker computes them"),
-    ("Record history", "g2p_register_history_*", "not written yet: a migrated record's history starts empty"),
+    ("Record history", "g2p_register_history_*",
+     "written by history.py: an approved farmer's changes from its approval on, from farmer profile's change log"),
 ]
 
 

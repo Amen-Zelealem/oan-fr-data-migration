@@ -16,6 +16,9 @@
 # 4. Get the run folders (log, Excel report, issues.csv) from the volume, e.g. with a
 #    pod that mounts the claim:           kubectl -n <ns> cp <pod>:/out ./migration-runs
 # 5. Verify: the same Job with args ["verify.py"] (a new name, e.g. farmer-profile-verify).
+# 6. Record history, after the load: add AUDIT_DSN (farmer profile's audit database, read-only)
+#    to the secret, then the same Job with args ["history.py", "plan"], then ["history.py", "apply"],
+#    then ["history.py", "validate"]. After each later delta run (--all), ["history.py", "apply"] again.
 #
 # To go on after a stop, a crash or a fix: delete the Job and apply it again. What is
 # already in is skipped.
@@ -63,6 +66,7 @@ spec:
           #   ["migrate.py", "--all", "--batch-size", "500"]
           #   ["verify.py"]
           #   ["health.py"]
+          #   ["history.py", "apply"]
           args: ["migrate.py", "--all", "--batch-size", "500"]
           env:
             - name: MDS_API_URL

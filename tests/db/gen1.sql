@@ -54,3 +54,7 @@ CREATE INDEX ON g2p_group_membership (individual);
 CREATE INDEX ON g2p_group_membership ("group");
 CREATE INDEX ON g2p_phone_number (partner_id);
 CREATE INDEX ON g2p_land_information (partner_id);
+CREATE TABLE res_users (id integer PRIMARY KEY, login varchar, share boolean);
+CREATE TABLE res_partner_change_request (id integer PRIMARY KEY, partner_id integer, name varchar, state varchar,
+  request_source varchar, requested_by integer, validator integer, new_values jsonb, update_message text,
+  replace_related_records boolean, validated_on timestamp, create_date timestamp);

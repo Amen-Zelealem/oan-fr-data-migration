@@ -152,7 +152,7 @@ def migration(info: dict, data: dict, source_fields: list, target_cols: list, is
     else:
         for key, n in data["after_load"].items():
             add(f"  {key}: {n}")
-    add("  Record history: not written (a migrated record's history starts empty)")
+    add("  Record history: written by history.py, after the load")
     add("")
 
     for label, entries, statuses, labels, extra in (

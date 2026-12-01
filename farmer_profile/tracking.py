@@ -33,7 +33,7 @@ from .transform import record_id
 
 SCHEMA_SQL = Path(__file__).resolve().parents[1] / "deploy" / "migration-schema.sql"
 TABLES = ("run", "household_progress", "migrated_record", "issue")
-CURRENT = ("migration.change", "migration.migrated_record.orphaned")  # what this version added
+CURRENT = ("migration.change", "migration.migrated_record.orphaned", "migration.history_version")  # what this version added
 # The advisory lock a run holds on the registry's database (any constant: "FPMIGRAT")
 LOCK = 0x46504D49475241 % 2**62
 LOADED, FAILED, CHANGED, CONFLICT, REMOVED = "LOADED", "FAILED", "CHANGED", "CONFLICT", "REMOVED"
@@ -57,7 +57,8 @@ def exists(engine) -> bool:
 def current(engine) -> bool:
     """The tables are this version's (an earlier one had no change table)."""
     with engine.connect() as conn:
-        return conn.exec_driver_sql("SELECT to_regclass('migration.change') IS NOT NULL AND (SELECT count(*) FROM "
+        return conn.exec_driver_sql("SELECT to_regclass('migration.change') IS NOT NULL AND "
+                                    "to_regclass('migration.history_version') IS NOT NULL AND (SELECT count(*) FROM "
                                     "information_schema.columns WHERE table_schema = 'migration' AND column_name IN "
                                     "('orphaned', 'edits_accepted_at')) = 2").scalar()
 
@@ -170,11 +171,15 @@ _SINCE = ("e.created_at > coalesce((SELECT p.edits_accepted_at FROM migration.mi
           "WHERE m.gen2_id = e.internal_record_id), '-infinity')")
 
 
+# A history row the migration wrote (history.py) is not an edit made in the registry
+_NOT_OURS = ("NOT EXISTS (SELECT 1 FROM migration.history_version v WHERE v.history_record_id = e.history_record_id)")
+
+
 def edited_sql(history_table, alias) -> str:
     """SQL: the record has been edited in the registry. The registry writes a history row for every
-    approved change; history the migration writes is in migrated_record, like every record it writes."""
+    approved change; history the migration writes is in migration.history_version."""
     return (f"EXISTS (SELECT 1 FROM {history_table} e WHERE e.internal_record_id = {alias}.internal_record_id "
-            f"AND e.history_record_id NOT IN (SELECT gen2_id FROM migration.migrated_record) AND {_SINCE})")
+            f"AND {_NOT_OURS} AND {_SINCE})")
 
 
 def edited(cur, models, gen2_ids) -> set:
@@ -185,7 +190,7 @@ def edited(cur, models, gen2_ids) -> set:
         return out
     for table in history_tables(models):
         cur.execute(f"SELECT DISTINCT e.internal_record_id FROM {table} e WHERE e.internal_record_id = ANY(%s) "
-                    f"AND e.history_record_id NOT IN (SELECT gen2_id FROM migration.migrated_record) AND {_SINCE}", (ids,))
+                    f"AND {_NOT_OURS} AND {_SINCE}", (ids,))
         out.update(r[0] for r in cur.fetchall())
     return out
 
