@@ -49,6 +49,12 @@ class NotOurRun(Exception):
     """This run's row is no longer RUNNING: another run took over."""
 
 
+def mine(alias) -> str:
+    """SQL: the row (alias) is a record the migration wrote. migration.migrated_record has every one,
+    in the transaction that writes it; created_by holds farmer profile's user, so it cannot say."""
+    return f"{alias}.internal_record_id IN (SELECT gen2_id FROM migration.migrated_record)"
+
+
 def exists(engine) -> bool:
     with engine.connect() as conn:
         return all(conn.exec_driver_sql(f"SELECT to_regclass('migration.{t}')").scalar() for t in TABLES)

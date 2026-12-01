@@ -11,7 +11,7 @@ so running them again queues nothing twice. queue() runs them; the SQL file
 """
 from sqlalchemy import text
 
-from .transform import MIGRATED_BY
+from .tracking import mine
 
 _REGISTERS = """
 SELECT register_id, register_mnemonic, functional_id_generation_required, completion_score_required
@@ -28,7 +28,6 @@ def statements(engine, completion_scores=True) -> list[tuple[str, str]]:
     import importlib
     models = importlib.import_module("openg2p_registry_extensions.register_domain.models")
     out = []
-    by = _literal(MIGRATED_BY)
     with engine.connect() as conn:
         registers = conn.execute(text(_REGISTERS)).all()
     for register_id, mnemonic, ids_required, scores_required in registers:
@@ -39,7 +38,7 @@ def statements(engine, completion_scores=True) -> list[tuple[str, str]]:
         if ids_required:
             out.append((f"{mnemonic}: functional ids queued", f"""WITH todo AS (
     SELECT r.internal_record_id FROM {table} r
-     WHERE r.created_by = {by} AND (r.functional_record_id IS NULL OR r.functional_record_id = '')
+     WHERE {mine('r')} AND (r.functional_record_id IS NULL OR r.functional_record_id = '')
        AND NOT EXISTS (SELECT 1 FROM g2p_functional_id_generation_queue q
                         WHERE q.register_id = {rid} AND q.internal_record_id = r.internal_record_id)),
 queued AS (
@@ -56,7 +55,7 @@ UPDATE {table} r SET functional_record_id = 'TEMP-' || replace(gen_random_uuid()
 SELECT gen_random_uuid()::text, {rid}, r.internal_record_id, s.section_id, 'PENDING', 0
   FROM {table} r
   JOIN g2p_register_sections s ON s.register_id = {rid} AND (s.section_register_id = {rid} OR s.is_list)
- WHERE r.created_by = {by}
+ WHERE {mine('r')}
    AND NOT EXISTS (SELECT 1 FROM g2p_completion_score_computation_queue q
                     WHERE q.register_id = {rid} AND q.internal_record_id = r.internal_record_id
                       AND q.section_id = s.section_id)"""))

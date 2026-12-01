@@ -45,7 +45,7 @@ def main(argv=None):
     from farmer_profile import health, report, runlog, source, summary as text_summary, tracking, verification as V
     from farmer_profile.codes import PackCodes
     from farmer_profile.geo import Geo
-    from farmer_profile.transform import MIGRATED_BY, Result, Transformer
+    from farmer_profile.transform import Result, Transformer
 
     run_dir, log = runlog.start(args.report, "verify", argv)
     started = time.monotonic()
@@ -155,8 +155,12 @@ def main(argv=None):
                    detail=("columns that differ: " + ", ".join(f"{c['register']}.{c['column']}" for c in bad_columns))[:500])
         direct.add_to(checks)
 
+        if not tracked:
+            # migration.migrated_record is what says which records are the migration's
+            checks.add("Registry", "the migration's tables are in the registry", "present", "missing", ok=False,
+                       detail="the registry's own checks need them: run migrate.py first")
         with engine.connect() as tconn:
-            if everything:
+            if everything and tracked:
                 n_src = len(chosen)
                 not_compared = sum(len(left_out[k]) for k in ("CHANGED", "CONFLICT", "EDITED"))
                 # records set inactive because farmer profile no longer has them are not expected
@@ -164,8 +168,8 @@ def main(argv=None):
                             "WHERE removed_run_id IS NOT NULL)") if current else ""
                 for register, cls_ids in expected_ids.items():
                     cls = getattr(models, f"G2PRegister{register}")
-                    n = tconn.execute(text(f"SELECT count(*) FROM {cls.__tablename__} WHERE created_by = :by{inactive}"),
-                                      {"by": MIGRATED_BY}).scalar()
+                    n = tconn.execute(text(f"SELECT count(*) FROM {cls.__tablename__} r WHERE {tracking.mine('r')}"
+                                           f"{inactive}")).scalar()
                     # the records of households not compared are not among the expected ones
                     checks.add("Records", f"{register}: no migrated records beyond farmer profile's", len(cls_ids), n,
                                warn_only=bool(not_compared),
@@ -173,7 +177,8 @@ def main(argv=None):
                                        + (f", or of the {not_compared} households not compared"
                                           if not_compared else "")) if n > len(cls_ids) else "")
                 log.info("%d farmers in scope in farmer profile", n_src)
-            V.registry_checks(tconn, models, master, checks)
+            if tracked:
+                V.registry_checks(tconn, models, master, checks)
     finally:
         conn.close()
         diff_file.close()

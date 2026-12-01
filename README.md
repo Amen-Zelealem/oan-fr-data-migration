@@ -125,9 +125,13 @@ the folders are the record of every run. `out/` is not committed.
 run, `sql` or `verify`:
 
 - **The records:** households, farmers, household members, phone numbers,
-  lands and crops in their `g2p_register_*` tables. Each one is marked
-  `created_by = 'farmer-profile-migration'`, and its id comes from its Odoo
-  record.
+  lands and crops in their `g2p_register_*` tables. Its id comes from its Odoo
+  record, and `migration.migrated_record` lists it: that table, not
+  `created_by`, is what says a record is the migration's. `created_by` is
+  farmer profile's user who created the record, and `last_approved_by` /
+  `last_approved_at` the user and time of the farmer's last approval there
+  (`farmer-profile-migration` when farmer profile has no user, or the farmer
+  was never approved).
 - **Progress and issues:** the tables of the `migration` schema. See "Stopping, resuming
   and fixing" below.
 - **Queued work for the registry's workers:** rows in
@@ -214,6 +218,8 @@ production over the network:
 | a member left, moved or became head | memberships rebuilt: the old ones INACTIVE, the new ones added |
 | archived or deleted, a phone disabled, a land or crop removed | **set INACTIVE**, never deleted |
 | archived, then restored | active again |
+| approved (a draft or rejected farmer) | active, with the time and user of the approval |
+| rejected or set back to draft | **set INACTIVE**, with the reason |
 
 > **Farmer profile wins, unless the registry has edited the household.** A
 > household that staff have changed in the registry since it was migrated is not
@@ -239,8 +245,16 @@ household. Locally: `./run.sh resolve <household> ...` and `./run.sh overwrite
 migration did not write: the registry writes one for every approved change. A
 change made in the registry's database directly, without history, is not seen.
 
-What is kept on an update: the farmer and household numbers (`FR-`, `HH-`), who
-created the record and when, and what the registry's own workers fill in. The
+What is kept on an update: the farmer and household numbers (`FR-`, `HH-`), when
+the record was created, and what the registry's own workers fill in. Who
+created it and who last approved it are farmer profile's, and brought like any
+other value.
+
+A registry migrated by a version before the record status, approval and Fayda
+ID changes (issues #4, #5, #6, #7, #8 and #10) is brought up to date by the next `--all` run:
+farmer profile's rows now carry who created and who approved them, so every
+household shows as updated once, and households edited in the registry since as
+conflicts. The
 completion scores of updated farmers are queued to be computed again. Each
 value written over, record added and record set inactive is in the table
 `migration.change` and in the report's sheets Updated and Set inactive. Updates
@@ -507,9 +521,25 @@ These are reported per record, so each can be revisited:
   member.
 - **Local names.** Gen2 keeps one set of local names. The Amharic names are
   kept, or else the names in the farmer's own language (`*_other`).
-- **Record status.** Every Odoo state is migrated, kept in `legacy_state`. A
-  disabled farmer is `INACTIVE`, every other one is `ACTIVE`.
-- **Foundational id.** It is the UID (FIN), else the FAN.
+- **Record status.** Every Odoo state is migrated, kept in `legacy_state`.
+  Gen2 has no draft or rejected status, so only an approved farmer (or one
+  approved with a change asked for since, `update_requested`) is `ACTIVE`. A
+  draft, rejected or disabled farmer is `INACTIVE`, with the reason in
+  `record_status_reason`: the rejection or disabling reason, or "Not approved
+  in farmer profile (draft)". A farmer's phones, lands and crops follow the
+  farmer. A household is `ACTIVE` when one of its farmers is, and its members
+  take the household's status, so an active household keeps its head.
+- **Approval.** `last_approved_at` and `last_approved_by` are the latest
+  change of the farmer's `state` to Approved in Odoo's tracking
+  (`mail_tracking_value`, matched on the label in every language). The
+  farmer's household, members, phones, lands and crops take the farmer's (a
+  household its head's). A farmer never approved takes its last change, and
+  `farmer-profile-migration`.
+- **Foundational id.** It is the UID (FIN), else the FAN, without spaces (farmer
+  profile writes a FIN as `0000 0000 0000`). Gen2 takes 12 or 16 digits only:
+  a value that is not is left out and reported, and the FAN is used when the
+  UID is not valid. `national_id_masked` is twelve `*` and its last four
+  digits.
 - **Crop disease.** The registry's `INFESTATION_AGENT` list is coarser than
   farmer profile's diseases. A disease without an agent of its own becomes
   `AGENT_OTHER`, and its name is reported.
