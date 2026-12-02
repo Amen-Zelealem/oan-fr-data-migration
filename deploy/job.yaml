@@ -13,17 +13,16 @@
 #    Only codes and locations Master Data has are migrated; a run without MDS_API_URL refuses to start.
 #    Gen2's ID generator: add its database to the secret, a user with SELECT, INSERT, UPDATE on id_pool_farmer:
 #      --from-literal=IDGEN_DSN='host=<id generator db host> port=5432 dbname=<its db> user=<...> password=<...>'
-#    Before the load (README, "Farmer IDs"): args ["migrate.py", "--check-ids"], then stop Gen2's
-#    functional_id_allocation_beat_producer and run ["migrate.py", "--reserve-ids", "--allocation-paused"].
-#    A load refuses while a Farmer ID it would load is not reserved. Start the job again after verify and health.
-# 3. Set the image and args below, then:  kubectl -n <ns> apply -f job.yaml
-#    Follow it:                           kubectl -n <ns> logs -f job/farmer-profile-migration
+#    Farmer profile's audit database, read-only, for history.py:
+#      --from-literal=AUDIT_DSN='host=<audit db host> port=5432 dbname=<its db> user=<read-only user> password=<...>'
+# 3. Run the steps of README "Running the migration, start to finish", in its order, one Job each:
+#    set the image and that step's args below, then  kubectl -n <ns> apply -f job.yaml
+#    Follow it:                                       kubectl -n <ns> logs -f job/farmer-profile-migration
+#    Before the next step:                            kubectl -n <ns> delete job farmer-profile-migration
+#    Pausing and restarting Gen2's number allocation (steps 3 and 8) is done on the registry, not here.
+#    A load refuses while a Farmer ID it would load is not reserved (steps 3 and 4).
 # 4. Get the run folders (log, Excel report, issues.csv) from the volume, e.g. with a
 #    pod that mounts the claim:           kubectl -n <ns> cp <pod>:/out ./migration-runs
-# 5. Verify: the same Job with args ["verify.py"] (a new name, e.g. farmer-profile-verify).
-# 6. Record history, after the load: add AUDIT_DSN (farmer profile's audit database, read-only)
-#    to the secret, then the same Job with args ["history.py", "plan"], then ["history.py", "apply"],
-#    then ["history.py", "validate"]. After each later delta run (--all), ["history.py", "apply"] again.
 #
 # To go on after a stop, a crash or a fix: delete the Job and apply it again. What is
 # already in is skipped.
@@ -66,12 +65,16 @@ spec:
       containers:
         - name: migrate
           image: REGISTRY/farmer-profile-migration:TAG
-          # First a dry run on a few farmers, then everything:
+          # The steps, in order (README, "Running the migration, start to finish"):
           #   ["migrate.py", "--limit", "100", "--dry-run"]
+          #   ["migrate.py", "--check-ids"]
+          #   (pause Gen2's number allocation)
+          #   ["migrate.py", "--reserve-ids", "--allocation-paused"]
           #   ["migrate.py", "--all", "--batch-size", "500"]
           #   ["verify.py"]
           #   ["health.py"]
-          #   ["history.py", "apply"]
+          #   ["history.py", "plan"], ["history.py", "apply"], ["history.py", "validate"]
+          #   (start Gen2's number allocation again), then ["health.py"]
           args: ["migrate.py", "--all", "--batch-size", "500"]
           env:
             - name: MDS_API_URL
