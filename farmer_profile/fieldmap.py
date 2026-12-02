@@ -84,8 +84,8 @@ res.partner | registration_date | M | Farmer.registration_date |
 res.partner | partner_latitude | M | Farmer.latitude |
 res.partner | partner_longitude | M | Farmer.longitude |
 res.partner | farmer_id | M | Farmer.functional_record_id | when empty the registry allocates one after the load
-res.partner | state | M | Farmer.legacy_state | every state is migrated; the record is ACTIVE unless disabled
-res.partner | rejection_reason | M | Farmer.record_status_reason |
+res.partner | state | M | Farmer.legacy_state, Farmer.record_status | kept in legacy_state; approved or update_requested: ACTIVE, draft or rejected: INACTIVE
+res.partner | rejection_reason | M | Farmer.record_status_reason | for a rejected farmer
 res.partner | disabled | M | Farmer.record_status | a disabled farmer is INACTIVE
 res.partner | disabled_reason | M | Farmer.record_status_reason | for a disabled farmer
 res.partner | disabled_by | N | | who disabled the farmer
@@ -115,7 +115,8 @@ res.partner | total_land_crop_sharing_area | R | Farmer.total_land_crop_sharing_
 res.partner | land_ownership | R | Farmer.land_ownership | from the migrated lands
 res.partner | name | R | Farmer.record_name, Household.household_head | the registry names the record
 res.partner | create_date | M | Farmer.created_at |
-res.partner | write_date | M | Farmer.last_approved_at |
+res.partner | create_uid | M | Farmer.created_by, Household.created_by, HouseholdMember.created_by | the user's login
+res.partner | write_date | M | Farmer.last_approved_at | for a farmer never approved
 res.partner | land_information_ids | M | Land.link_internal_record_id | the farmer's lands, see g2p.land.information
 res.partner | crop_information_ids | M | Crop.link_internal_record_id | the farmer's crops, see g2p.crop.information
 res.partner | phone_number_ids | M | FarmerPhone.link_internal_record_id | see g2p.phone.number
@@ -160,7 +161,7 @@ res.partner | related_1_ids | N | | relationships between registrants
 res.partner | related_2_ids | N | | relationships between registrants
 res.partner | language_skills | N | |
 res.partner | service_ids | N | | API service records
-res.partner | message_ids | N | | Odoo chatter: notes and field-change tracking; Gen2 history starts at the migration
+res.partner | message_ids | M | Farmer.last_approved_at, Farmer.last_approved_by | Odoo chatter: only the state's tracking is read, the latest change to Approved; Gen2 history starts at the migration
 res.partner | is_registrant | T | | selects the farmers
 res.partner | is_group | T | | selects the farmers
 res.partner | active | T | | selects the farmers: archived ones are not migrated
@@ -217,7 +218,7 @@ g2p.group.membership | create_date | M | HouseholdMember.created_at | the farmer
 g2p.group.membership | write_date | M | HouseholdMember.last_approved_at | the farmer's dates
 
 g2p.reg.id | partner_id | M | Farmer.foundational_id |
-g2p.reg.id | id_type | M | Farmer.foundational_id, Farmer.rid, Farmer.odk_farmer_id, HouseholdMember.odk_member_id | UID (FIN) else FAN: foundational_id; RID: rid; ODK ack ids
+g2p.reg.id | id_type | M | Farmer.foundational_id, Farmer.national_id_masked, Farmer.rid, Farmer.odk_farmer_id, HouseholdMember.odk_member_id | UID (FIN) else FAN: foundational_id, without spaces, 12 or 16 digits (else reported, left out); RID: rid; ODK ack ids
 g2p.reg.id | value | M | Farmer.foundational_id, Farmer.rid, Farmer.odk_farmer_id, HouseholdMember.odk_member_id |
 g2p.reg.id | status | N | | an id's status has no column (README)
 g2p.reg.id | expiry_date | N | | an id's expiry has no column (README)
@@ -234,6 +235,7 @@ g2p.phone.number | disabled | M | | disabled numbers are not migrated
 g2p.phone.number | disabled_by | N | |
 g2p.phone.number | date_collected | N | |
 g2p.phone.number | create_date | M | FarmerPhone.created_at |
+g2p.phone.number | create_uid | M | FarmerPhone.created_by | the user's login
 g2p.phone.number | write_date | M | FarmerPhone.last_approved_at |
 
 g2p.land.information | partner_id | M | Land.link_internal_record_id |
@@ -250,6 +252,7 @@ g2p.land.information | remark | M | Land.remark |
 g2p.land.information | land_kebele | M | Land.land_kebele | P-code
 g2p.land.information | land_certificate | Y | Land.certificate_storage_id | a file: a separate step with the documents
 g2p.land.information | create_date | M | Land.created_at |
+g2p.land.information | create_uid | M | Land.created_by | the user's login
 g2p.land.information | write_date | M | Land.last_approved_at |
 g2p.land.information | integration_status | T | |
 g2p.land.information | reviewed_by | W | | farmer review
@@ -266,6 +269,7 @@ g2p.crop.information | collected_ec | M | Crop.planted_date_ec | computed from c
 g2p.crop.information | is_diseased | M | Crop.is_diseased | yes/no
 g2p.crop.information | illness_type | M | Crop.disease_type |
 g2p.crop.information | create_date | M | Crop.created_at |
+g2p.crop.information | create_uid | M | Crop.created_by | the user's login
 g2p.crop.information | write_date | M | Crop.last_approved_at |
 
 g2p.livestock.information | partner_id | Y | Livestock.link_internal_record_id |
@@ -324,9 +328,16 @@ def source_status(model, name, modules) -> dict:
 _EVERY_REGISTER = {
     "internal_record_id": (DERIVED, "uuid5 of the Odoo record id: the same record always gets the same id"),
     "link_internal_record_id": (DERIVED, "the parent record: household, farmer or land"),
-    "created_by": (DERIVED, "farmer-profile-migration"),
-    "last_approved_by": (DERIVED, "farmer-profile-migration"),
-    "record_status": (DERIVED, "ACTIVE (a disabled farmer: INACTIVE)"),
+    "created_by": (DERIVED, "farmer profile's user who created the record (its login); "
+                            "farmer-profile-migration when it has none"),
+    "last_approved_by": (DERIVED, "farmer profile's user who last approved the farmer (the state's tracking); a "
+                                  "household, member, phone, land or crop takes its farmer's; "
+                                  "farmer-profile-migration when never approved"),
+    "last_approved_at": (DERIVED, "when farmer profile last approved the farmer (the state's tracking), taken by its "
+                                  "household, members, phones, lands and crops; never approved: the last change"),
+    "record_status": (DERIVED, "the farmer's state: approved or update requested ACTIVE; draft, rejected or disabled "
+                               "INACTIVE. Phones, lands and crops follow their farmer; a household and its members "
+                               "are ACTIVE when one of its farmers is"),
     "record_name": (REGISTRY, "the registry's insert hook"),
     "search_text": (REGISTRY, "the registry's insert hook"),
     "country_code": (DERIVED, "ET"),
@@ -339,6 +350,7 @@ TARGET = {
     ("Household", "functional_record_id"): (AFTER, "the registry's ID worker allocates it from the queue the "
                                                    "migration fills at the end"),
     ("Farmer", "birth_date_ec"): (DERIVED, "birth_date in the Ethiopian calendar"),
+    ("Farmer", "national_id_masked"): (DERIVED, "twelve * and the last four digits of foundational_id"),
     ("HouseholdMember", "birth_date_ec"): (DERIVED, "birth_date in the Ethiopian calendar"),
     ("Farmer", "phone_numbers"): (DERIVED, "the farmer's migrated phone numbers"),
     ("Farmer", "total_land_area"): (DERIVED, "the sum of the farmer's migrated lands"),

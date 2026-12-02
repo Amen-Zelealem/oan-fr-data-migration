@@ -158,7 +158,9 @@ def test_lost_values_and_shared_ids(world):
     assert world.measured("Values lost without a reason", "farmer")[0] == 0
     assert world.measured("Farmers sharing a Fayda ID with another migrated farmer", "farmer") == (2, None, "AMBER")
     assert world.measured("FANs not carried: the farmer has a UID too", "farmer")[0] == 1
-    assert world.measured("Gen1 status to Gen2 status", "farmer", "draft -> ACTIVE")[0] == 1
+    # a draft farmer is not approved: INACTIVE in Gen2 (issue #10)
+    assert world.measured("Gen1 status to Gen2 status", "farmer", "draft -> INACTIVE")[0] == 1
+    assert world.measured("Gen1 status to Gen2 status", "farmer", "approved -> ACTIVE")[0] == 5
     world.rows("UPDATE g2p_register_farmers SET marital_status = NULL WHERE first_name = 'Abebe2'")
     # a farmer registered in Gen2 itself, and one edited there
     world.rows("INSERT INTO g2p_register_farmers SELECT (jsonb_populate_record(NULL::g2p_register_farmers, to_jsonb(f) || "

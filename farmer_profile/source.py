@@ -17,7 +17,18 @@ FINGERPRINT_VERSION = 1
 # key: "household-<lowest group id>" or "solo-<partner id>"
 Unit = collections.namedtuple("Unit", "key farmers households")
 
-FARMERS = """
+# Odoo keeps a selection's label, in the language of the user who made the change, as the
+# tracked value: 'Approved' and every translation of it
+APPROVED_LABELS = """
+approved AS (
+  SELECT 'Approved'::text AS label
+  UNION
+  SELECT t.value FROM ir_model_fields_selection s
+    JOIN ir_model_fields f ON f.id = s.field_id AND f.model = 'res.partner' AND f.name = 'state',
+         jsonb_each_text(s.name) t
+   WHERE s.value = 'approved')"""
+
+FARMERS = "WITH " + APPROVED_LABELS + """
 SELECT p.id, p.given_name, p.family_name, p.gf_name_eng, p.first_name_amh, p.family_name_amh, p.gf_name_amh,
        p.gender, p.birthdate, p.age_int, p.martial_status, p.education, p.is_disabled, p.farming_type,
        p.has_personal_phone, p.has_national_id, p.hh_is_household_head, p.is_psnp_user, p.email,
@@ -31,8 +42,19 @@ SELECT p.id, p.given_name, p.family_name, p.gf_name_eng, p.first_name_amh, p.fam
        e.enum_altitude, e.enum_accuracy,
        lang.name AS language, src.name AS import_source,
        r.code AS region_code, r.name AS region_name, z.code AS zone_code, z.name AS zone_name,
-       w.code AS woreda_code, w.name AS woreda_name, k.code AS kebele_code, k.name AS kebele_name
+       w.code AS woreda_code, w.name AS woreda_name, k.code AS kebele_code, k.name AS kebele_name,
+       cu.login AS creator, ap.approved_at, ap.approved_by
   FROM res_partner p
+  LEFT JOIN res_users cu ON cu.id = p.create_uid
+  -- The latest change of the farmer's state to Approved, from Odoo's field tracking
+  LEFT JOIN LATERAL (
+       SELECT m.date AS approved_at, u.login AS approved_by
+         FROM mail_message m
+         JOIN mail_tracking_value v ON v.mail_message_id = m.id
+         JOIN ir_model_fields f ON f.id = v.field_id AND f.model = 'res.partner' AND f.name = 'state'
+         LEFT JOIN res_users u ON u.id = v.create_uid
+        WHERE m.model = 'res.partner' AND m.res_id = p.id AND v.new_value_char IN (SELECT label FROM approved)
+        ORDER BY m.date DESC, v.id DESC LIMIT 1) ap ON true
   LEFT JOIN g2p_lang lang ON lang.id = p."primary_Language"
   LEFT JOIN g2p_import_source src ON src.id = p.rec_import_source
   LEFT JOIN g2p_enumerator e ON e.id = p.enumerator_id
@@ -86,7 +108,8 @@ def read(conn, farmer_ids: list[int]) -> dict:
              ORDER BY m."group", m.id""", (farmer_ids,))
         everyone = sorted(set(farmer_ids) | {m["farmer_id"] for m in memberships})
         households = _rows(cur, """
-            SELECT id, name, create_date, write_date FROM res_partner WHERE id = ANY(%s)""",
+            SELECT p.id, p.name, p.create_date, p.write_date, u.login AS creator
+              FROM res_partner p LEFT JOIN res_users u ON u.id = p.create_uid WHERE p.id = ANY(%s)""",
                            (sorted({m["household_id"] for m in memberships}),))
         farmers = _rows(cur, FARMERS, (everyone,))
         ids = _rows(cur, """
@@ -98,17 +121,21 @@ def read(conn, farmer_ids: list[int]) -> dict:
               FROM g2p_hh_income_res_partner_rel rel JOIN g2p_hh_income i ON i.id = rel.g2p_hh_income_id
              WHERE rel.res_partner_id = ANY(%s)""", (everyone,))
         phones = _rows(cur, """
-            SELECT id, partner_id, phone_no, phone_type, disabled, create_date, write_date
-              FROM g2p_phone_number WHERE partner_id = ANY(%s) ORDER BY partner_id, id""", (everyone,))
+            SELECT n.id, n.partner_id, n.phone_no, n.phone_type, n.disabled, n.create_date, n.write_date,
+                   u.login AS creator
+              FROM g2p_phone_number n LEFT JOIN res_users u ON u.id = n.create_uid
+             WHERE n.partner_id = ANY(%s) ORDER BY n.partner_id, n.id""", (everyone,))
         lands = _rows(cur, """
             SELECT l.id, l.partner_id, l.land_id, l.ownership_type, l.total_land_area, l.certficate_provided,
                    l.year_of_acquisition, l.polygon_data, l.current_land_use, l.soil_fertility,
-                   l.means_of_acquisition, l.remark, l.create_date, l.write_date, k.code AS kebele_code
+                   l.means_of_acquisition, l.remark, l.create_date, l.write_date, k.code AS kebele_code,
+                   u.login AS creator
               FROM g2p_land_information l LEFT JOIN g2p_kebele k ON k.id = l.land_kebele
+              LEFT JOIN res_users u ON u.id = l.create_uid
              WHERE l.partner_id = ANY(%s) ORDER BY l.partner_id, l.id""", (everyone,))
         crops = _rows(cur, """
             SELECT c.id, c.partner_id, g.name AS crop, s.name AS season, c.collected_gc, c.collected_ec,
-                   c.is_diseased, c.create_date, c.write_date,
+                   c.is_diseased, c.create_date, c.write_date, u.login AS creator,
                    (SELECT string_agg(t.name, ',' ORDER BY t.name)
                       FROM g2p_crop_information_g2p_illness_type_rel rel
                       JOIN g2p_illness_type t ON t.id = rel.g2p_illness_type_id
@@ -116,6 +143,7 @@ def read(conn, farmer_ids: list[int]) -> dict:
               FROM g2p_crop_information c
               LEFT JOIN g2p_crop g ON g.id = c.crop
               LEFT JOIN g2p_season s ON s.id = c.season
+              LEFT JOIN res_users u ON u.id = c.create_uid
              WHERE c.partner_id = ANY(%s) ORDER BY c.partner_id, c.id""", (everyone,))
     return {"farmers": farmers, "households": households, "memberships": memberships, "ids": ids,
             "incomes": incomes, "phones": phones, "lands": lands, "crops": crops}
