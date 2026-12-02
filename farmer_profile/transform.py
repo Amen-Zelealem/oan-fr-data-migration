@@ -7,6 +7,7 @@ and left empty; nothing is guessed.
 Record ids are uuid5 of the Odoo record, so the same Odoo record always gets
 the same registry id and a rerun finds what is already migrated.
 """
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -18,7 +19,14 @@ from . import codes as C
 from .farmer_ids import clean as clean_farmer_id
 
 NAMESPACE = uuid.UUID("5b0c7f0e-6f43-4c2e-9a39-6d0f0a7c2f11")
+# Who created or approved a record when farmer profile does not say
 MIGRATED_BY = "farmer-profile-migration"
+# A Fayda ID as Gen2 takes it: a FIN (12 digits) or a FAN (16 digits), no spaces
+FAYDA = re.compile(r"^([0-9]{12}|[0-9]{16})$")
+# The masked Fayda ID: twelve * and the last four digits (the registry's own form)
+MASK = "*" * 12
+# Farmer profile's states whose farmer is ACTIVE in Gen2: approved, or approved with a change asked for since
+ACTIVE_STATES = {"approved", "update_requested"}
 # A parcel above this many hectares is kept as is but reported
 LARGE_PARCEL_HA = 100
 
@@ -61,12 +69,46 @@ class Result:
                 ("FarmerPhone", self.phones), ("Land", self.lands), ("Crop", self.crops)]
 
 
-def _base(kind, odoo_id, created, written, link=None):
+def _base(kind, odoo_id, created, written, link=None, creator=None, approval=None, status=("ACTIVE", None)):
+    """creator: the farmer profile user who created the record. approval: (when, by whom) the
+    farmer was last approved in farmer profile, None if never; a record never approved takes
+    its last change. status: (record_status, record_status_reason)."""
     created = created or datetime.utcnow()
+    approved_at, approved_by = approval or (None, None)
     return {"internal_record_id": record_id(kind, odoo_id), "link_internal_record_id": link,
-            "created_by": MIGRATED_BY, "created_at": created,
-            "last_approved_by": MIGRATED_BY, "last_approved_at": written or created,
-            "record_status": "ACTIVE"}
+            "created_by": creator or MIGRATED_BY, "created_at": created,
+            "last_approved_by": (approved_by if approved_at else None) or MIGRATED_BY,
+            "last_approved_at": approved_at or written or created,
+            "record_status": status[0], "record_status_reason": status[1]}
+
+
+def approval(farmer):
+    """(when, by whom) farmer profile last approved the farmer, or None."""
+    return (farmer["approved_at"], farmer["approved_by"]) if farmer["approved_at"] else None
+
+
+def status(farmer) -> tuple:
+    """(record_status, record_status_reason) of a farmer. Gen2 has no draft or rejected status: a
+    farmer who is not approved is INACTIVE, with farmer profile's reason."""
+    if farmer["disabled"] is not None:
+        return "INACTIVE", farmer["disabled_reason"] or "Disabled in farmer profile"
+    state = str(farmer["state"] or "draft").lower()
+    if state in ACTIVE_STATES:
+        return "ACTIVE", None
+    if state == "rejected":
+        return "INACTIVE", farmer["rejection_reason"] or "Rejected in farmer profile"
+    return "INACTIVE", f"Not approved in farmer profile ({state})"
+
+
+def fayda(value):
+    """A Fayda ID without its spaces (farmer profile writes a FIN as 0000 0000 0000), or None."""
+    if value is None:
+        return None
+    return re.sub(r"\s+", "", str(value)) or None
+
+
+def masked(foundational):
+    return MASK + foundational[-4:] if foundational else None
 
 
 def _name(*parts):
@@ -158,9 +200,11 @@ class Transformer:
 
         for fid, farmer in farmers.items():
             farmer_row = self.farmer(farmer, household_of[fid], ids.get(fid, {}), incomes.get(fid, []))
-            phone_rows = self.phones(fid, farmer_row, phones.get(fid, []))
-            land_rows = self.lands(fid, farmer_row, lands_of.get(fid, []))
-            self.crops(fid, land_rows, crops_of.get(fid, []))
+            # a farmer's phones, lands and crops follow the farmer: approved when and by whom it was, and its status
+            follows = (approval(farmer), (farmer_row["record_status"], farmer_row["record_status_reason"]))
+            phone_rows = self.phones(fid, farmer_row, phones.get(fid, []), follows)
+            land_rows = self.lands(fid, farmer_row, lands_of.get(fid, []), follows)
+            self.crops(fid, land_rows, crops_of.get(fid, []), follows)
             farmer_row.update(land_rollup((l["land_ownership_type"], l["area_in_hectare"]) for l in land_rows))
             if phone_rows:
                 farmer_row["phone_numbers"] = [{"type": p["phone_type"].lower(), "number": p["phone_e164"],
@@ -210,7 +254,8 @@ class Transformer:
 
     def farmer(self, f, household_id, reg_ids, income_names) -> dict:
         fid = f["id"]
-        row = _base("farmer", fid, f["create_date"], f["write_date"], link=household_id)
+        row = _base("farmer", fid, f["create_date"], f["write_date"], link=household_id, creator=f["creator"],
+                    approval=approval(f), status=status(f))
         extra = _additional_info(f["additional_g2p_info"])
         language = self.code("farmer", fid, "primary_Language", f["language"], self.codes.language)
         amharic = [f["first_name_amh"], f["family_name_amh"], f["gf_name_amh"]]
@@ -230,11 +275,8 @@ class Transformer:
         if extra.get("House Hold Income"):
             others.append(extra.pop("House Hold Income"))
         income = [c for c in income if c] + (["SOI_OTHERS"] if others and "SOI_OTHERS" not in income else [])
-        foundational = reg_ids.get("UID") or reg_ids.get("FAN")
-        disabled = f["disabled"] is not None
+        foundational = self.foundational(fid, reg_ids)
         row.update({
-            "record_status": "INACTIVE" if disabled else "ACTIVE",
-            "record_status_reason": (f["disabled_reason"] if disabled else None) or f["rejection_reason"],
             "functional_record_id": clean_farmer_id(f["farmer_id"]),
             "first_name": f["given_name"], "middle_name": f["family_name"], "last_name": f["gf_name_eng"],
             "first_name_local": local[0], "middle_name_local": local[1], "last_name_local": local[2],
@@ -255,7 +297,7 @@ class Transformer:
             "source_of_income": income[0] if len(income) == 1 else None,
             "income_sources": income or None,
             "source_of_income_other": ", ".join(others) or None,
-            "foundational_id": foundational, "rid": reg_ids.get("RID"),
+            "foundational_id": foundational, "national_id_masked": masked(foundational), "rid": reg_ids.get("RID"),
             "odk_farmer_id": reg_ids.get("Farmer ODK ACK ID"), "odk_instance_id": f["odk_instance_id"],
             "legacy_state": f["state"],
             "import_source": f["import_source"], "is_duplicated": f["is_duplicated"],
@@ -271,10 +313,23 @@ class Transformer:
         for key, value in extra.items():
             if value not in (None, ""):
                 self.issue("dropped", "farmer", fid, f"additional_g2p_info.{key}", value, "free-text answer: no Gen2 column")
-        if reg_ids.get("UID") and reg_ids.get("FAN"):
-            self.issue("check", "farmer", fid, "foundational_id", None, "has both FIN (UID) and FAN: FIN kept")
         row.update(self.location("farmer", fid, {lvl: f[f"{lvl}_code"] for lvl in ("region", "zone", "woreda", "kebele")}))
         return row
+
+    def foundational(self, fid, reg_ids):
+        """The Fayda ID: the UID (FIN), else the FAN, without spaces. One that is not 12 or 16
+        digits is left out and reported."""
+        valid = {}
+        for kind in ("UID", "FAN"):
+            value = fayda(reg_ids.get(kind))
+            if value and FAYDA.match(value):
+                valid[kind] = value
+            elif value:
+                self.issue("dropped", "farmer", fid, "foundational_id", reg_ids.get(kind),
+                           f"{kind} is not 12 or 16 digits: left out")
+        if len(valid) == 2:
+            self.issue("check", "farmer", fid, "foundational_id", None, "has both FIN (UID) and FAN: FIN kept")
+        return valid.get("UID") or valid.get("FAN")
 
     def household(self, gid, group, memberships, farmers, ids):
         members = [(m, farmers.get(m["farmer_id"])) for m in memberships]
@@ -291,7 +346,16 @@ class Transformer:
         head_membership, head = heads[0]
         created = (group or {}).get("create_date") or head["create_date"]
         written = (group or {}).get("write_date") or head["write_date"]
-        row = _base("household", gid, created, written)
+        creator = (group or {}).get("creator") or head["creator"]
+        # ACTIVE when one of its farmers is; its members take its status, so it keeps its head
+        statuses = [status(f) for _, f in members]
+        if any(s == "ACTIVE" for s, _ in statuses):
+            own = ("ACTIVE", None)
+        elif len(statuses) == 1:
+            own = statuses[0]
+        else:
+            own = ("INACTIVE", "None of its farmers is approved in farmer profile")
+        row = _base("household", gid, created, written, creator=creator, approval=approval(head), status=own)
         row.update({
             "household_head": _name(head["given_name"], head["family_name"], head["gf_name_eng"]),
             "size_of_group": head["size_of_family"] or len(members),
@@ -309,7 +373,8 @@ class Transformer:
             kinds = [k for k in (m.get("kinds") or "").split(",") if k and k.lower() != "head"]
             relationship = "SELF" if is_head else self.code("household_member", m["id"], "kind",
                                                             kinds[0] if kinds else None, C.RELATIONSHIP)
-            member = _base("member", m["id"], f["create_date"], f["write_date"], link=row["internal_record_id"])
+            member = _base("member", m["id"], f["create_date"], f["write_date"], link=row["internal_record_id"],
+                           creator=f["creator"], approval=approval(f), status=own)
             member.update({
                 "first_name": f["given_name"], "middle_name": f["family_name"], "last_name": f["gf_name_eng"],
                 "gender": C.lookup(C.GENDER, f["gender"]), "birth_date": f["birthdate"],
@@ -319,7 +384,7 @@ class Transformer:
             })
             self.out.members.append(self.checked("HouseholdMember", "household_member", m["id"], member))
 
-    def phones(self, fid, farmer_row, rows) -> list:
+    def phones(self, fid, farmer_row, rows, follows) -> list:
         """The farmer's numbers that are not disabled, each once. The first one
         farmer profile marks primary is the primary (else the first number)."""
         out = []
@@ -333,7 +398,8 @@ class Transformer:
             if any(o["phone_number"] == national for o in out):
                 self.issue("dropped", "phone", p["id"], "phone_no", p["phone_no"], "the farmer has this number already")
                 continue
-            row = _base("phone", p["id"], p["create_date"], p["write_date"], link=farmer_row["internal_record_id"])
+            row = _base("phone", p["id"], p["create_date"], p["write_date"], link=farmer_row["internal_record_id"],
+                        creator=p["creator"], approval=follows[0], status=follows[1])
             first = not out
             kind = str(p["phone_type"] or "").upper()
             row.update({"phone_type": "PRIMARY" if first else ("OTHER" if kind == "OTHER" else "SECONDARY"),
@@ -342,10 +408,11 @@ class Transformer:
         self.out.phones.extend(out)
         return out
 
-    def lands(self, fid, farmer_row, rows) -> list:
+    def lands(self, fid, farmer_row, rows, follows) -> list:
         out = []
         for l in rows:
-            row = _base("land", l["id"], l["create_date"], l["write_date"], link=farmer_row["internal_record_id"])
+            row = _base("land", l["id"], l["create_date"], l["write_date"], link=farmer_row["internal_record_id"],
+                        creator=l["creator"], approval=follows[0], status=follows[1])
             size = float(l["total_land_area"]) if l["total_land_area"] is not None else None
             if size is not None and size > LARGE_PARCEL_HA:
                 self.issue("check", "land", l["id"], "total_land_area", size, f"over {LARGE_PARCEL_HA} ha: kept as is")
@@ -406,7 +473,7 @@ class Transformer:
                        f"INFESTATION_AGENT has no code for it: disease_type = {chosen}")
         return chosen
 
-    def crops(self, fid, land_rows, rows):
+    def crops(self, fid, land_rows, rows, follows):
         for c in rows:
             if not land_rows:
                 self.issue("skipped", "crop", c["id"], "land", None, "the farmer has no land: a crop belongs to a land")
@@ -414,7 +481,8 @@ class Transformer:
             if len(land_rows) > 1:
                 self.issue("check", "crop", c["id"], "land", len(land_rows),
                            "farmer profile does not say which land: put on the farmer's first land")
-            row = _base("crop", c["id"], c["create_date"], c["write_date"], link=land_rows[0]["internal_record_id"])
+            row = _base("crop", c["id"], c["create_date"], c["write_date"], link=land_rows[0]["internal_record_id"],
+                        creator=c["creator"], approval=follows[0], status=follows[1])
             illnesses = [i for i in (c["illnesses"] or "").split(",") if i]
             row.update({
                 "commodity": self.code("crop", c["id"], "crop", c["crop"], self.codes.crop),

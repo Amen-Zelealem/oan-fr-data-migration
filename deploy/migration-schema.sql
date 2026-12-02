@@ -111,3 +111,101 @@ ALTER TABLE migration.run ADD CONSTRAINT run_status_check CHECK (status IN (
 ALTER TABLE migration.household_progress DROP CONSTRAINT IF EXISTS household_progress_status_check;
 ALTER TABLE migration.household_progress ADD CONSTRAINT household_progress_status_check CHECK (status IN (
   'LOADED', 'FAILED', 'CHANGED', 'CONFLICT', 'REMOVED'));
+
+-- Record history (history.py). Farmer profile keeps its history as field changes in an audit
+-- database of its own; the registry keeps a full copy of a record for each approved version.
+
+-- Every farmer profile change (the audit database's g2p_change_log), unchanged, with the
+-- registry record it is about. status: linked (the record is in the registry), not_migrated
+-- (it is not), other_model (a farmer profile model with no register, e.g. g2p.reg.id).
+CREATE TABLE IF NOT EXISTS migration.gen1_change_log (
+  gen1_log_id      bigint PRIMARY KEY,    -- g2p_change_log.id
+  model            text,                  -- Odoo model, e.g. res.partner
+  model_name       text,
+  res_id           bigint,                -- the Odoo record's id
+  name             text,
+  method           text,                  -- create, write, unlink
+  log_type         text,                  -- full (old and new values) or fast (new values only)
+  gen1_user_id     integer,
+  user_login       text,                  -- res_users.login in farmer profile
+  http_session_id  integer,
+  http_request_id  integer,               -- changes made in one request become one version
+  changed_at       timestamp,
+  kind             text,                  -- migrated_record kind of the record
+  gen2_id          text,                  -- internal_record_id in the registry
+  status           text NOT NULL CHECK (status IN ('linked', 'not_migrated', 'other_model')),
+  run_id           text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gen1_change_log_gen2 ON migration.gen1_change_log (gen2_id);
+CREATE INDEX IF NOT EXISTS gen1_change_log_record ON migration.gen1_change_log (model, res_id);
+
+-- Every field of every change: its old and new value, as farmer profile stored and showed them.
+-- A photo's value is kept once, in gen1_image, and the line holds its sha256; the four smaller
+-- copies Odoo makes of each photo are not kept (values_kept says so).
+-- used: what the history made of the line: version (in a version in the registry),
+-- no_gen2_change (it changes nothing the registry has), no_gen2_field (no registry column),
+-- not_in_registry (its record was left out, e.g. a phone that is not a number), before_approval,
+-- not_approved (the farmer was never approved), not_a_change (a read), unparsed, old_value_unknown
+-- (a fast log with no earlier value).
+CREATE TABLE IF NOT EXISTS migration.gen1_change_log_line (
+  gen1_line_id      bigint PRIMARY KEY,   -- g2p_change_log_line.id
+  gen1_log_id       bigint,               -- migration.gen1_change_log.gen1_log_id
+  field_id          integer,
+  field_name        text,
+  field_description text,
+  old_value         text,
+  new_value         text,
+  old_value_text    text,
+  new_value_text    text,
+  values_kept       text,                 -- null: as in farmer profile; sha256: in gen1_image; resized: not kept
+  changed_at        timestamp,
+  used              text,
+  run_id            text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gen1_change_log_line_log ON migration.gen1_change_log_line (gen1_log_id);
+
+-- Each distinct photo in the change log, once
+CREATE TABLE IF NOT EXISTS migration.gen1_image (
+  sha256         text PRIMARY KEY,
+  value          text NOT NULL,           -- as the change log has it
+  first_line_id  bigint NOT NULL
+);
+
+-- Every farmer profile update request (res_partner_change_request), with the farmer or household
+CREATE TABLE IF NOT EXISTS migration.gen1_change_request (
+  gen1_request_id          bigint PRIMARY KEY,
+  partner_id               bigint,
+  name                     text,
+  state                    text,          -- draft, pending, approved, rejected
+  request_source           text,          -- odoo, portal, api
+  requested_by             text,          -- logins in farmer profile
+  validator                text,
+  new_values               jsonb,
+  update_message           text,
+  replace_related_records  boolean,
+  validated_on             timestamp,
+  requested_at             timestamp,
+  kind                     text,
+  gen2_id                  text,
+  status                   text NOT NULL CHECK (status IN ('linked', 'not_migrated')),
+  run_id                   text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gen1_change_request_gen2 ON migration.gen1_change_request (gen2_id);
+
+-- Every history row the migration wrote in the registry. Such a row is not an edit made in the
+-- registry: the delta and the health check leave it out.
+-- version: version1 (a record whose farmer was never approved: the record as migrated),
+-- baseline (the record when its farmer was first approved, or when the change log starts),
+-- change (after the farmer profile changes in gen1_log_ids).
+CREATE TABLE IF NOT EXISTS migration.history_version (
+  history_record_id  text PRIMARY KEY,
+  register           text NOT NULL,
+  internal_record_id text NOT NULL,
+  household_key      text NOT NULL,
+  version            text NOT NULL CHECK (version IN ('version1', 'baseline', 'change')),
+  gen1_log_ids       bigint[],
+  approved_by        text,
+  approved_at        timestamp,
+  run_id             text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_version_record ON migration.history_version (internal_record_id);

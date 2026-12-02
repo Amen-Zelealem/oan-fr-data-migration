@@ -10,9 +10,9 @@ only temporary tables are written, and the results (schema migration_report).
 
 A record is the migration's when migration.migrated_record has it, and edited in
 Gen2 when the registry's history has a row for it that is not the migration's: the
-registry writes one for every approved change. History the migration brings from
-Gen1 must be in migrated_record too (its history_record_id as gen2_id), like every
-record it writes. Neither depends on what created_by and last_approved_by hold.
+registry writes one for every approved change. The history the migration brings from
+Gen1 (history.py) is in migration.history_version, and is not counted as an edit.
+Neither depends on what created_by and last_approved_by hold.
 """
 import collections
 import contextlib

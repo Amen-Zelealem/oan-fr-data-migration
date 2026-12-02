@@ -3,7 +3,7 @@
 A household that changed in farmer profile is prepared again, as a first load
 prepares it (transform, then the registry's hooks), and its rows are written
 over the registry's by their record id. Only what the migration fills is
-written: the functional id, who created the record and when, and what the
+written: the functional id, when the record was created, and what the
 registry's own workers fill in stay as they are (fieldmap says which column is
 which). A row is updated only when one of its values differs; each value that
 differs is recorded in migration.change.
@@ -25,10 +25,11 @@ from . import fieldmap as F
 from . import load
 from .tracking import REGISTERS as _REGISTERS
 
-# Never written over: the registry's ids, and who made the record and when
-KEEP = {"internal_record_id", "functional_record_id", "created_at", "created_by", "last_approved_by"}
-# Written over, not listed as changes: they follow from the others
-QUIET = {"search_text", "record_name", "last_approved_at", "geo_code_hierarchy_json"}
+# Never written over: the registry's ids, and when the record was made
+KEEP = {"internal_record_id", "functional_record_id", "created_at"}
+# Written over, not listed as changes: they follow from the others. Who created and who last
+# approved the record are farmer profile's users: a later approval there is brought too.
+QUIET = {"search_text", "record_name", "last_approved_at", "last_approved_by", "created_by", "geo_code_hierarchy_json"}
 REMOVED_REASON = "No longer in farmer profile (migration)"
 
 

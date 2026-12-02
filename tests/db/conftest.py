@@ -87,7 +87,8 @@ class World:
     def reset(self):
         cur = self.gen1.cursor()
         cur.execute("TRUNCATE res_partner, g2p_group_membership, g2p_group_membership_g2p_group_membership_kind_rel, "
-                    "g2p_reg_id, g2p_phone_number, g2p_land_information, g2p_crop_information, ir_config_parameter")
+                    "g2p_reg_id, g2p_phone_number, g2p_land_information, g2p_crop_information, ir_config_parameter, "
+                    "res_users, mail_message, mail_tracking_value, ir_model_fields, ir_model_fields_selection")
         cur.execute("INSERT INTO ir_config_parameter (key, value) VALUES ('database.uuid', 'gen1-uuid')")
         cur = self.gen2.cursor()
         cur.execute("TRUNCATE " + ", ".join([f"g2p_register_{t}" for t in TABLES]
