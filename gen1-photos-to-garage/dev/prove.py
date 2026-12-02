@@ -64,17 +64,18 @@ def main():
         obj = s3.get_object(Bucket=bucket, Key=m["original_key"])
         body = obj["Body"].read()
         g_sha = hashlib.sha256(body).hexdigest()
-        gen2 = s3.get_object(Bucket=bucket, Key=m["object_key"])
-        gen2_body = gen2["Body"].read()
+        # cannot_shrink: only the original is archived, there is no Gen2 photo
+        gen2_body = s3.get_object(Bucket=bucket, Key=m["object_key"])["Body"].read() if m["object_key"] else b""
         image, image_err, gen2_ok = None, "", False
         try:
             img = Image.open(io.BytesIO(body))
             img.load()
             image = f"{img.format} {img.width}x{img.height}"
-            small = Image.open(io.BytesIO(gen2_body))
-            small.load()
-            gen2_ok = small.format == "JPEG" and max(small.size) <= 750 and len(gen2_body) <= 100 * 1024
-            image += f" -> Gen2 {small.format} {small.width}x{small.height}, {len(gen2_body):,} bytes"
+            if gen2_body:
+                small = Image.open(io.BytesIO(gen2_body))
+                small.load()
+                gen2_ok = small.format == "JPEG" and max(small.size) <= 750 and len(gen2_body) <= 100 * 1024
+                image += f" -> Gen2 {small.format} {small.width}x{small.height}, {len(gen2_body):,} bytes"
         except Exception as e:  # noqa: BLE001
             image_err = str(e)
         checks = {
@@ -84,16 +85,17 @@ def main():
             "original in Garage = database": g_sha == db_sha,
             "original content type": obj["ContentType"] == m["original_content_type"],
             "original opens as an image": image is not None,
-            "Gen2 photo is a JPEG, <= 750 px, <= 100 KB": gen2_ok,
-            "Gen2 photo = manifest": hashlib.sha256(gen2_body).hexdigest() == m["sha256"],
         }
+        if m["object_key"]:
+            checks["Gen2 photo is a JPEG, <= 750 px, <= 100 KB"] = gen2_ok
+            checks["Gen2 photo = manifest"] = hashlib.sha256(gen2_body).hexdigest() == m["sha256"]
         if originals:
             checks["matches an original file"] = g_sha in originals
         ok = all(checks.values())
         all_ok &= ok
         rows.append({"partner_id": m["partner_id"], "name": name, "farmer_id": farmer_id,
                      "gen2_farmer_id": m["gen2_farmer_id"], "key": m["object_key"], "original_key": m["original_key"], "size": len(body),
-                     "gen2_src": f"data:image/jpeg;base64,{base64.b64encode(gen2_body).decode()}",
+                     "gen2_src": f"data:image/jpeg;base64,{base64.b64encode(gen2_body).decode()}" if gen2_body else "",
                      "content_type": obj["ContentType"], "image": image or f"ERROR {image_err}",
                      "db_sha": db_sha, "garage_sha": g_sha, "original": originals.get(g_sha, ""),
                      "checks": checks, "ok": ok,
