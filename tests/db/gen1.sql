@@ -4,7 +4,7 @@ CREATE TABLE ir_model_fields (id serial PRIMARY KEY, model text, name text, ttyp
   relation_field text, relation_table text, column1 text, field_description jsonb);
 CREATE TABLE ir_model_data (id serial PRIMARY KEY, module text, model text, res_id integer);
 CREATE TABLE ir_model_fields_selection (id serial PRIMARY KEY, field_id integer, value varchar, name jsonb);
-CREATE TABLE res_users (id integer PRIMARY KEY, login varchar);
+CREATE TABLE res_users (id integer PRIMARY KEY, login varchar, share boolean);
 -- Odoo's field tracking: a message on the record, one tracking value per field changed
 CREATE TABLE mail_message (id serial PRIMARY KEY, model varchar, res_id integer, date timestamp);
 CREATE TABLE mail_tracking_value (id serial PRIMARY KEY, mail_message_id integer, field_id integer,
@@ -61,7 +61,6 @@ CREATE INDEX ON g2p_group_membership (individual);
 CREATE INDEX ON g2p_group_membership ("group");
 CREATE INDEX ON g2p_phone_number (partner_id);
 CREATE INDEX ON g2p_land_information (partner_id);
-CREATE TABLE res_users (id integer PRIMARY KEY, login varchar, share boolean);
 CREATE TABLE res_partner_change_request (id integer PRIMARY KEY, partner_id integer, name varchar, state varchar,
   request_source varchar, requested_by integer, validator integer, new_values jsonb, update_message text,
   replace_related_records boolean, validated_on timestamp, create_date timestamp);
