@@ -289,10 +289,10 @@ def test_it_does_not_depend_on_who_created_or_approved(world):
     world.rows("UPDATE g2p_register_farmers SET foundational_id = replace(foundational_id, ' ', '')")
     # Gen1's history, brought by the migration and recorded as its own, is not an edit
     world.edited("farmers", "first_name = 'Abebe2'")
-    world.rows("ALTER TABLE migration.migrated_record DROP CONSTRAINT migrated_record_kind_check")
-    world.rows("INSERT INTO migration.migrated_record (kind, odoo_id, gen2_id, household_key) SELECT 'history', 1, "
-               "h.history_record_id, 'household-9001' FROM g2p_register_history_farmers h JOIN g2p_register_farmers f "
-               "USING (internal_record_id) WHERE f.first_name = 'Abebe2'")
+    world.rows("INSERT INTO migration.history_version (history_record_id, register, internal_record_id, household_key, "
+               "version, run_id) SELECT h.history_record_id, 'Farmer', h.internal_record_id, 'household-9001', 'change', "
+               "'test' FROM g2p_register_history_farmers h JOIN g2p_register_farmers f USING (internal_record_id) "
+               "WHERE f.first_name = 'Abebe2'")
     assert measures() == before
     # and it still sees what is wrong
     world.rows("UPDATE g2p_register_household_members SET is_head = false WHERE first_name = 'Abebe1'")
