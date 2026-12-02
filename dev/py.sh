@@ -11,6 +11,7 @@
 #   dev/py.sh migrate --all --dry-run
 #   dev/py.sh verify
 #   dev/py.sh health
+#   dev/py.sh history plan|apply|validate|evidence FR-...
 #
 # Codes and locations are checked against the Master Data Service at
 # MDS_API_URL (with MDS_TOKEN_URL, MDS_CLIENT_ID, MDS_CLIENT_SECRET); with
@@ -21,7 +22,7 @@ source "$(dirname "$0")/env.sh"
 
 command=${1:?usage: dev/py.sh migrate|verify [arguments]}
 shift
-case "$command" in migrate|verify|health) ;; *) echo "unknown command $command: migrate, verify or health" >&2; exit 2;; esac
+case "$command" in migrate|verify|health|history) ;; *) echo "unknown command $command: migrate, verify, health or history" >&2; exit 2;; esac
 
 SOURCE_CONTAINER=${SOURCE_CONTAINER:-fp-db}
 SOURCE_DB=${SOURCE_DB:-odk_a}
@@ -47,7 +48,7 @@ docker run --rm --network "$NET" --entrypoint sh \
   -e PYTHONPATH="/deps:/migration${EXTENSION_PATH:+:$EXTENSION_PATH}" -e PYTHONDONTWRITEBYTECODE=1 \
   -e REGISTRY_EXTENSION_MODULE="${REGISTRY_EXTENSION_MODULE:-openg2p_registry_farmer_extension}" \
   -e MDS_API_URL -e MDS_TOKEN_URL -e MDS_CLIENT_ID -e MDS_CLIENT_SECRET \
-  -e SOURCE_DSN -e TARGET_DSN="${TARGET_DSN:-postgresql+psycopg2://postgres@fr-migration-target/registry}" \
+  -e SOURCE_DSN -e AUDIT_DSN -e TARGET_DSN="${TARGET_DSN:-postgresql+psycopg2://postgres@fr-migration-target/registry}" \
   -e HOST_OWNER="$(id -u):$(id -g)" \
   -w /migration "$IMAGE" -c '
     python -c "import openpyxl" 2>/dev/null || pip install --quiet --disable-pip-version-check --no-cache-dir --root-user-action=ignore --target /deps "$0" >&2

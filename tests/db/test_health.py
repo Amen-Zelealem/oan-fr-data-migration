@@ -158,7 +158,9 @@ def test_lost_values_and_shared_ids(world):
     assert world.measured("Values lost without a reason", "farmer")[0] == 0
     assert world.measured("Farmers sharing a Fayda ID with another migrated farmer", "farmer") == (2, None, "AMBER")
     assert world.measured("FANs not carried: the farmer has a UID too", "farmer")[0] == 1
-    assert world.measured("Gen1 status to Gen2 status", "farmer", "draft -> ACTIVE")[0] == 1
+    # a draft farmer is not approved: INACTIVE in Gen2 (issue #10)
+    assert world.measured("Gen1 status to Gen2 status", "farmer", "draft -> INACTIVE")[0] == 1
+    assert world.measured("Gen1 status to Gen2 status", "farmer", "approved -> ACTIVE")[0] == 5
     world.rows("UPDATE g2p_register_farmers SET marital_status = NULL WHERE first_name = 'Abebe2'")
     # a farmer registered in Gen2 itself, and one edited there
     world.rows("INSERT INTO g2p_register_farmers SELECT (jsonb_populate_record(NULL::g2p_register_farmers, to_jsonb(f) || "
@@ -287,10 +289,10 @@ def test_it_does_not_depend_on_who_created_or_approved(world):
     world.rows("UPDATE g2p_register_farmers SET foundational_id = replace(foundational_id, ' ', '')")
     # Gen1's history, brought by the migration and recorded as its own, is not an edit
     world.edited("farmers", "first_name = 'Abebe2'")
-    world.rows("ALTER TABLE migration.migrated_record DROP CONSTRAINT migrated_record_kind_check")
-    world.rows("INSERT INTO migration.migrated_record (kind, odoo_id, gen2_id, household_key) SELECT 'history', 1, "
-               "h.history_record_id, 'household-9001' FROM g2p_register_history_farmers h JOIN g2p_register_farmers f "
-               "USING (internal_record_id) WHERE f.first_name = 'Abebe2'")
+    world.rows("INSERT INTO migration.history_version (history_record_id, register, internal_record_id, household_key, "
+               "version, run_id) SELECT h.history_record_id, 'Farmer', h.internal_record_id, 'household-9001', 'change', "
+               "'test' FROM g2p_register_history_farmers h JOIN g2p_register_farmers f USING (internal_record_id) "
+               "WHERE f.first_name = 'Abebe2'")
     assert measures() == before
     # and it still sees what is wrong
     world.rows("UPDATE g2p_register_household_members SET is_head = false WHERE first_name = 'Abebe1'")
@@ -371,7 +373,7 @@ def test_the_overview_counts_checks(world):
     ws = workbook(world)["Overview"]
     rows = {r[0].value: [c.value for c in r] for r in ws.iter_rows() if r[0].value in (
         "Reconciliation", "Run health", "Quality", "IDs", "Total")}
-    assert {k: v[6] for k, v in rows.items()} == {"Reconciliation": 18, "Run health": 9, "Quality": 15, "IDs": 11, "Total": 53}
+    assert {k: v[6] for k, v in rows.items()} == {"Reconciliation": 30, "Run health": 10, "Quality": 15, "IDs": 11, "Total": 66}
     for v in rows.values():
         assert sum(v[2:6]) == v[6]
 

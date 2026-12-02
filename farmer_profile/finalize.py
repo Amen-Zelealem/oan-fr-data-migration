@@ -11,7 +11,7 @@ so running them again queues nothing twice. queue() runs them; the SQL file
 """
 from sqlalchemy import text
 
-from .transform import MIGRATED_BY
+from .tracking import mine
 
 _REGISTERS = """
 SELECT register_id, register_mnemonic, functional_id_generation_required, completion_score_required
@@ -28,7 +28,6 @@ def statements(engine, completion_scores=True) -> list[tuple[str, str]]:
     import importlib
     models = importlib.import_module("openg2p_registry_extensions.register_domain.models")
     out = []
-    by = _literal(MIGRATED_BY)
     with engine.connect() as conn:
         registers = conn.execute(text(_REGISTERS)).all()
     for register_id, mnemonic, ids_required, scores_required in registers:
@@ -39,7 +38,7 @@ def statements(engine, completion_scores=True) -> list[tuple[str, str]]:
         if ids_required:
             out.append((f"{mnemonic}: functional ids queued", f"""WITH todo AS (
     SELECT r.internal_record_id FROM {table} r
-     WHERE r.created_by = {by} AND (r.functional_record_id IS NULL OR r.functional_record_id = '')
+     WHERE {mine('r')} AND (r.functional_record_id IS NULL OR r.functional_record_id = '')
        AND NOT EXISTS (SELECT 1 FROM g2p_functional_id_generation_queue q
                         WHERE q.register_id = {rid} AND q.internal_record_id = r.internal_record_id)),
 queued AS (
@@ -56,11 +55,35 @@ UPDATE {table} r SET functional_record_id = 'TEMP-' || replace(gen_random_uuid()
 SELECT gen_random_uuid()::text, {rid}, r.internal_record_id, s.section_id, 'PENDING', 0
   FROM {table} r
   JOIN g2p_register_sections s ON s.register_id = {rid} AND (s.section_register_id = {rid} OR s.is_list)
- WHERE r.created_by = {by}
+ WHERE {mine('r')}
    AND NOT EXISTS (SELECT 1 FROM g2p_completion_score_computation_queue q
                     WHERE q.register_id = {rid} AND q.internal_record_id = r.internal_record_id
                       AND q.section_id = s.section_id)"""))
     return out
+
+
+def requeue_scores(cur, models, gen2_ids) -> int:
+    """In the caller's transaction: these records were updated, so their completion scores are
+    computed again: a PENDING row per section, unless one is already waiting."""
+    ids, n = list(gen2_ids), 0
+    if not ids:
+        return n
+    cur.execute(_REGISTERS + " AND completion_score_required")
+    for register_id, mnemonic, _, _ in cur.fetchall():
+        cls = getattr(models, f"G2PRegister{mnemonic}", None)
+        if cls is None:
+            continue
+        cur.execute(f"""INSERT INTO g2p_completion_score_computation_queue
+       (queue_id, register_id, internal_record_id, section_id, compute_status, compute_number_of_attempts)
+SELECT gen_random_uuid()::text, %(rid)s, r.internal_record_id, s.section_id, 'PENDING', 0
+  FROM {cls.__tablename__} r
+  JOIN g2p_register_sections s ON s.register_id = %(rid)s AND (s.section_register_id = %(rid)s OR s.is_list)
+ WHERE r.internal_record_id = ANY(%(ids)s)
+   AND NOT EXISTS (SELECT 1 FROM g2p_completion_score_computation_queue q
+                    WHERE q.register_id = %(rid)s AND q.internal_record_id = r.internal_record_id
+                      AND q.section_id = s.section_id AND q.compute_status = 'PENDING')""", {"rid": register_id, "ids": ids})
+        n += cur.rowcount
+    return n
 
 
 def queue(engine, log, completion_scores=True, before=None) -> dict:

@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from . import fieldmap as F
 from .source import IN_SCOPE
+from .tracking import mine
 
 FIELDS = """
 SELECT f.model, f.name, f.ttype, f.store, f.relation, f.relation_field, f.relation_table, f.column1,
@@ -140,12 +141,11 @@ def target_columns(engine, written=None) -> list[dict]:
             cols = list(cls.__table__.columns.keys())
             if written is None:
                 parts = ["count(*)"] + [f'count("{c}")' for c in cols]
-                row = conn.execute(text(f"SELECT {', '.join(parts)} FROM {table} WHERE created_by = :by"),
-                                   {"by": "farmer-profile-migration"}).one()
+                row = conn.execute(text(f"SELECT {', '.join(parts)} FROM {table} r WHERE {mine('r')}")).one()
                 total, filled = row[0], dict(zip(cols, row[1:]))
             else:
-                mine = written.get(register, {"rows": 0, "columns": {}})
-                total, filled = mine["rows"], {c: mine["columns"].get(c, 0) for c in cols}
+                counted = written.get(register, {"rows": 0, "columns": {}})
+                total, filled = counted["rows"], {c: counted["columns"].get(c, 0) for c in cols}
             for column in cols:
                 sources = F.sources_of(register, column)
                 status, how = F.target_status(register, column, sources)

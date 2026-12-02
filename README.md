@@ -71,6 +71,7 @@ run.sh                    the local commands: setup, dry-run, migrate, sql, appl
 migrate.py                the migration: reads, transforms, checks, loads (or writes migration.sql), reports
 verify.py                 the verification: checks the registry against farmer profile and Master Data
 health.py                 the health report: run it after migrate and verify
+history.py                farmer profile's record history: its change log archived, and versions in the registry
 farmer_profile/           the migration's code
   source.py                 reads farmer profile (Odoo) read-only: which farmers, and all their data
   transform.py              Odoo rows -> registry rows; every value it can't carry over becomes an issue
@@ -87,6 +88,8 @@ farmer_profile/           the migration's code
   verification.py           the checks verify.py runs
   health.py, health_report.py  the health metrics, and their workbook
   tracking.py               the audit and progress tables: what a rerun resumes from
+  history.py                the record history: archive, versions, checks
+  gen1_log.py               farmer profile's change log: what each logged field is, and its values read
 tests/                    tests (./run.sh test)
 Dockerfile                the job image, built on the registry's own staff-api image
 deploy/job.yaml           runs the image as a one-off Kubernetes Job
@@ -114,8 +117,8 @@ the folders are the record of every run. `out/` is not committed.
 | `summary.txt` | both | The summary printed at the end of the run. For a migration: records read, added and already there; farmer profile fields per status, and how many hold data; registry columns per status, and how many are filled; what was queued after the load; the data that didn't reach the registry; the issues by kind. For a verification: the verdict and every check that didn't pass. |
 | `migrate.log` / `verify.log` | both | The full log, also printed: settings (passwords masked), every batch with its counts and time, errors with their traceback, and the summary |
 | `summary.json` | both | The same counts, for scripts |
-| `migration-report.xlsx` | migrate | Sheets: Health, Summary, Failed households, Changed in Gen1, Issues summary, Issues, Runs, Batches, and the mapping (see "Reports" below) |
-| `issues.csv` | migrate | Every issue, of every run so far: a household that failed or has changed, a value left out, a record not migrated, or something worth a look. A dry run lists its own only |
+| `migration-report.xlsx` | migrate | Sheets: Health, Summary, Failed households, Conflicts, Updated, Set inactive, Not compared, Issues summary, Issues, Runs, Batches, and the mapping (see "Reports" below) |
+| `issues.csv` | migrate | Every issue, of every run so far: a household that failed or is a conflict, a value left out, a record not migrated, or something worth a look. A dry run lists its own only |
 | `migration.sql` | migrate with `sql` / `--sql-out` | The load as one SQL transaction, to review and run with psql (`./run.sh apply` locally) |
 | `health-report.xlsx` | health | The health metrics: Overview, Reconciliation, Run health, Quality, IDs, the splits, Trend. Counts only |
 | `verify-report.xlsx` | verify | Sheets: Summary with the verdict, Checks, Columns (values compared per column), Differences |
@@ -125,9 +128,13 @@ the folders are the record of every run. `out/` is not committed.
 run, `sql` or `verify`:
 
 - **The records:** households, farmers, household members, phone numbers,
-  lands and crops in their `g2p_register_*` tables. Each one is marked
-  `created_by = 'farmer-profile-migration'`, and its id comes from its Odoo
-  record.
+  lands and crops in their `g2p_register_*` tables. Its id comes from its Odoo
+  record, and `migration.migrated_record` lists it: that table, not
+  `created_by`, is what says a record is the migration's. `created_by` is
+  farmer profile's user who created the record, and `last_approved_by` /
+  `last_approved_at` the user and time of the farmer's last approval there
+  (`farmer-profile-migration` when farmer profile has no user, or the farmer
+  was never approved).
 - **Progress and issues:** the tables of the `migration` schema. See "Stopping, resuming
   and fixing" below.
 - **Queued work for the registry's workers:** rows in
@@ -197,6 +204,74 @@ dev/fake-mds.sh CROP_TEFF,ET04041110        # Master Data without teff and one k
 ./run.sh migrate
 ```
 
+## Changes in farmer profile after the migration
+
+If farmer profile is still used after the migration, **run the same command,
+`migrate.py --all`, again** (for the Job: delete it and apply it again). It
+compares every household with what was migrated, and brings what changed. For
+600,000 farmers that is estimated at about 15 minutes, scaled from a laptop test
+(20,000 farmers compared in 29 seconds with 4 workers); expect more against
+production over the network:
+
+| In farmer profile since | In the registry |
+|---|---|
+| a new farmer or household | added |
+| a value changed (name, phone type, land size, ...) | **written over** with farmer profile's |
+| a new phone, land, crop or member | added to the household |
+| a member left, moved or became head | memberships rebuilt: the old ones INACTIVE, the new ones added |
+| archived or deleted, a phone disabled, a land or crop removed | **set INACTIVE**, never deleted |
+| archived, then restored | active again |
+| approved (a draft or rejected farmer) | active, with the time and user of the approval |
+| rejected or set back to draft | **set INACTIVE**, with the reason |
+
+> **Farmer profile wins, unless the registry has edited the household.** A
+> household that staff have changed in the registry since it was migrated is not
+> touched, whatever changed in farmer profile: it is a **conflict**. The run lists
+> it (sheet Conflicts) and ends with exit code 3. A person decides, for each
+> household, which side to keep.
+
+**Settling conflicts.** Both commands take one or more household keys (column
+Household of the sheet Conflicts), separated by spaces. Neither runs over the
+other households.
+
+| Command | The registry | Later |
+|---|---|---|
+| `migrate.py --resolve household-12 solo-40` | **Kept as it is.** Nothing in it changes. Farmer profile's change is recorded as seen; records farmer profile no longer has stay active (`KEPT`) | The household stays edited: if farmer profile changes it again, it is a conflict again |
+| `migrate.py --overwrite household-12 solo-40` | **Farmer profile's version is written over the registry's edits**, as for any update: values written over, records added, records farmer profile no longer has set inactive. Each value the registry had is kept in `migration.change` as `OVERWRITTEN`, with the value before | Edits made before the overwrite no longer count: farmer profile's next changes are brought. A new edit in the registry makes it a conflict again |
+
+To make the change in the registry by hand, do it there, then `--resolve` the
+household. Locally: `./run.sh resolve <household> ...` and `./run.sh overwrite
+<household> ...`. Both take the run lock, like a migration, and are recorded in
+`migration.run`. `--overwrite` can be tried with `--dry-run` first.
+
+"Edited in the registry" means its history has a row for the record that the
+migration did not write: the registry writes one for every approved change. A
+change made in the registry's database directly, without history, is not seen.
+
+What is kept on an update: the farmer and household numbers (`FR-`, `HH-`), when
+the record was created, and what the registry's own workers fill in. Who
+created it and who last approved it are farmer profile's, and brought like any
+other value.
+
+A registry migrated by a version before the record status, approval and Fayda
+ID changes (issues #4, #5, #6, #7, #8 and #10) is brought up to date by the next `--all` run:
+farmer profile's rows now carry who created and who approved them, so every
+household shows as updated once, and households edited in the registry since as
+conflicts. The
+completion scores of updated farmers are queued to be computed again. Each
+value written over, record added and record set inactive is in the table
+`migration.change` and in the report's sheets Updated and Set inactive. Updates
+write no record history themselves: run `history.py apply` after the delta, and
+the changes farmer profile logged become versions (see [Record history](#record-history)).
+
+Only an `--all` run sets records inactive: with `--ids` or `--limit`, a farmer
+not asked for may simply not have been chosen. `--dry-run` shows what would
+change, and keeps nothing. `--sql-out` only adds records: it refuses when
+something is to be updated or set inactive.
+
+Run `verify` and `health` after each such run. `verify` does not compare a
+household the registry has edited (a warning, not a failure).
+
 ## Stopping, resuming and fixing
 
 **The household is migrated whole or not at all:** the household, its members, and
@@ -211,6 +286,7 @@ records, so the two can't disagree, whenever the run is killed.
 |---|---|
 | Exit 0 | Everything loaded. Run `verify` |
 | Exit 3: some households failed | The rest is in. Fix them in farmer profile (sheet "Failed households") and run again: only they are tried again |
+| Exit 3: conflicts | The rest is in. See "Changes in farmer profile after the migration" below |
 | Exit 1: stopped early | Read why at the top of the summary, then run again |
 | Killed | Run again |
 | "another migration run is active" | Only one run works at a time. Wait for it |
@@ -221,14 +297,12 @@ What happens to each household:
 |---|---|
 | new, or failed before | migrated |
 | already in, the same in farmer profile | skipped, without preparing it again |
-| already in, **changed** in farmer profile since | **reported, not touched.** Correct it in the registry |
+| already in, **changed** in farmer profile since | **updated in the registry**, unless the registry has edited it since: then a **conflict**, not touched |
+| no longer in farmer profile (archived, deleted, no longer in its household) | **set INACTIVE** at the end of an `--all` run, unless the registry has edited the household: a conflict |
 | in the registry from before these tables existed | adopted, if all its records are there; reported if only some are |
 
-> **Fix what a dry run reports before the real load.** Once a household is in, a
-> fix in farmer profile, a new land or a new member does not reach the registry:
-> the household is reported as changed. Completely new households still load.
-
-Kinds of issue: `failed` (household left out), `changed` (not touched), `skipped`
+Kinds of issue: `failed` (household left out), `conflict` (changed in both: not
+touched), `changed` (in, but could not be compared with farmer profile), `skipped`
 (a record not migrated), `dropped` (a value left out), `check` (migrated, worth a
 look). Each is kept once, `OPEN` until a run finds it gone, then `RESOLVED`.
 
@@ -240,12 +314,31 @@ marks a household as failed.
 
 **Another source is refused.** The run remembers farmer profile's own
 `database.uuid`. Another database may use the same Odoo ids for other people. If
-it really is the same data (Odoo gives a copy a new uuid), confirm with
-`--accept-source <uuid>`.
+it really is the same data, confirm with `--accept-source <uuid>`.
+
+`database.uuid` is the ID Odoo gives a database when it is created. It is kept in
+Odoo's settings table. To read it, on the farmer profile database:
+
+```sql
+SELECT value FROM ir_config_parameter WHERE key = 'database.uuid';
+```
+
+The first run saves it with every run. To see what the registry was migrated
+from, on the registry database:
+
+```sql
+SELECT run_id, started_at, source_uuid FROM migration.run ORDER BY started_at;
+```
+
+A copy made with `pg_dump` and restored keeps the same `database.uuid`. One
+made with Odoo's "duplicate database" gets a new one, and is refused until you
+confirm it. The refusal message shows both IDs, and the `--accept-source`
+command to run.
 
 **The tables** are in the schema `migration` of the registry's database
 (`deploy/migration-schema.sql`): `run`, `household_progress`, `migrated_record`,
-`issue`. A run creates them if it may; otherwise a DBA runs the file. They hold
+`issue`, `change`. A run creates them, or brings an earlier version's up to date,
+if it may; otherwise a DBA runs the file (running it again is safe). They hold
 personal data: give them the access rules of the register tables. A dry run
 doesn't write them.
 
@@ -271,6 +364,119 @@ mode: the lock that allows one run at a time is a session lock.
 
 **Not covered:** the same person as two records (twice in farmer profile, or in
 the registry already through intake). The migration doesn't compare people.
+
+## Record history
+
+`history.py` brings farmer profile's record history into the registry, after
+`migrate.py`. It reads farmer profile and its audit database (`AUDIT_DSN`, where
+farmer profile's change log is), and writes only to the registry.
+
+The two keep history differently:
+
+| | Farmer profile (Gen1) | Farmer registry (Gen2) |
+|---|---|---|
+| Where | An audit database of its own: `g2p_change_log` (one row per change of one record: who, when, which request) and `g2p_change_log_line` (one row per field: old and new value) | One history table per register, e.g. `g2p_register_history_farmers` |
+| One entry is | One field's change | A full copy of the record, as approved |
+
+What it does:
+
+| Records | In the registry's history |
+|---|---|
+| A farmer that was approved in farmer profile, with its household, members, phones, lands and crops | One version when the farmer was first approved (the **baseline**), then one version for each change after it that changed the record in the registry. The newest version is the record as it is now |
+| A farmer that was never approved (draft, rejected) | One version: the record as migrated (**version1**). Its changes are not versions |
+| Every farmer profile change and update request | Kept unchanged in the registry's database (the **archive**): `migration.gen1_change_log`, `gen1_change_log_line`, `gen1_change_request` |
+
+How a version is made:
+
+- **Going back from today.** The record as farmer profile has it now is the
+  newest state. Going back through the change log, newest first, each change's
+  old values are put back: that is the record before the change.
+- **The migration's own conversion.** Each earlier state goes through the same
+  transform and registry hooks as `migrate.py`. So a version holds what the
+  migration would have written then, with the same codes and locations.
+- **One request, one version.** Changes made in one farmer profile request
+  (`http_request_id`) are one version. Without a request id (scripts, bulk
+  edits), one user's changes in the same minute are one version.
+- **Who and when.** `approved_by` is the farmer profile user (`res_users.login`),
+  and `approved_at` is when the change was made. `change_request_source`:
+  `AGENT_PORTAL` for a portal user (a service provider's agent), `PARTNER` for
+  the administrator and OdooBot (scripts, imports, scheduled jobs),
+  `STAFF_PORTAL` for other staff. A farmer approved before the change log starts
+  gets a baseline dated when the log starts (or when the record was created, if
+  later), approved by `farmer-profile-migration`.
+- **What stays as it is.** Every version keeps the record's id, who created it
+  and when, and the farmer number the registry gave it.
+- **Where it shows.** Each version is written under the section and tab that
+  show the record in the Staff Portal: the register's own section on a tab first.
+  `history.py plan` lists them.
+
+Every history row the migration writes is in `migration.history_version`, with
+the farmer profile changes it comes from. The delta (`migrate.py --all`) and
+the health check do not count these rows as edits made in the registry.
+
+What each farmer profile field line became is in `gen1_change_log_line.used`:
+
+| `used` | Meaning |
+|---|---|
+| `version` | It is in a version |
+| `no_gen2_change` | It changes nothing the registry keeps (e.g. a value that has no registry code) |
+| `no_gen2_field` | The registry has no column for it (review, sharing, Odoo's own fields) |
+| `not_in_registry` | Its record was left out by the migration (e.g. a phone that is not a number) |
+| `before_approval` | Made before the farmer was first approved |
+| `not_approved` | The farmer was never approved |
+| `not_a_change` | A read, not a change |
+| `unparsed` | Its old value could not be read: the version before it keeps the newer value |
+| `old_value_unknown` | A "fast" log, which does not record the old value, with no earlier change to take it from |
+
+Photos: farmer profile logs each photo in five sizes. The largest
+(`image_1920`) is kept once per distinct photo, in `migration.gen1_image`, and
+the line holds its `sha256:`. The four smaller copies are not kept
+(`values_kept = resized`). Photos are not versions: the registry's photo
+document is moved separately.
+
+```
+python history.py plan              what there is and what would be done; writes nothing
+python history.py apply             archive, update requests, then versions (safe to run again)
+python history.py apply --only archive|requests|versions
+python history.py apply --households household-12 solo-40
+python history.py validate          the checks below; exit code 3 if one fails
+python history.py evidence FR-...   one farmer's history, in the registry and in farmer profile
+```
+
+Locally: `./run.sh history plan` and so on.
+
+**Order.** `migrate.py --all`, then `history.py plan`, `apply` and `validate`. Run
+it before users edit records in the registry. A household is done whole, and
+only when the registry has it as farmer profile has it now. Each run writes
+`left-out.csv` with the households it left out, and why:
+
+| Why | What to do |
+|---|---|
+| `gen1_changed` | Farmer profile changed it since it was migrated: run `migrate.py --all`, then `apply` again |
+| `has_gen2_history` | It was edited in the registry before its history came: its history stays the registry's |
+| `not_loaded (...)` | It is not in the registry (failed, conflict, removed) |
+| `failed (...)` | Its history could not be built: the error says why |
+
+After every later delta run, run `apply` again. The households that changed
+get versions for their new changes, and nothing is written twice. A household
+whose farmer was never approved gets a new version1 when the delta changes it.
+
+`validate` checks:
+
+- every record of a household that is in has at least one version;
+- every version the migration wrote is in the history table, for its record;
+- the newest version is the record as it is (unless the registry has a newer version of its own);
+- the archive has every farmer profile change, field line and update request (counts against farmer profile);
+- every field line of a household that is in says what it became (`used`).
+
+Not brought:
+
+- A phone, land, crop or membership deleted in farmer profile: it is not in the
+  registry, and earlier versions of its farmer do not show it. Its changes stay
+  in the archive.
+- Changes by farmer profile users excluded from its change log
+  (`users_to_exclude_ids`) were never logged. An earlier version can miss them.
+- Odoo's chatter (`mail_message`) and its `request` model, as in the field map.
 
 ## Health report
 
@@ -369,8 +575,8 @@ queues the same work for every migrated record that doesn't have it yet:
   row per section, about 35 rows per farmer. Use `--no-completion-scores` to
   leave them out.
 
-Record history (`g2p_register_history_*`) is not written: a migrated record's
-history starts empty.
+Record history (`g2p_register_history_*`) is written after the load by
+`history.py`: see [Record history](#record-history).
 
 ## How it works
 
@@ -431,9 +637,25 @@ These are reported per record, so each can be revisited:
   member.
 - **Local names.** Gen2 keeps one set of local names. The Amharic names are
   kept, or else the names in the farmer's own language (`*_other`).
-- **Record status.** Every Odoo state is migrated, kept in `legacy_state`. A
-  disabled farmer is `INACTIVE`, every other one is `ACTIVE`.
-- **Foundational id.** It is the UID (FIN), else the FAN.
+- **Record status.** Every Odoo state is migrated, kept in `legacy_state`.
+  Gen2 has no draft or rejected status, so only an approved farmer (or one
+  approved with a change asked for since, `update_requested`) is `ACTIVE`. A
+  draft, rejected or disabled farmer is `INACTIVE`, with the reason in
+  `record_status_reason`: the rejection or disabling reason, or "Not approved
+  in farmer profile (draft)". A farmer's phones, lands and crops follow the
+  farmer. A household is `ACTIVE` when one of its farmers is, and its members
+  take the household's status, so an active household keeps its head.
+- **Approval.** `last_approved_at` and `last_approved_by` are the latest
+  change of the farmer's `state` to Approved in Odoo's tracking
+  (`mail_tracking_value`, matched on the label in every language). The
+  farmer's household, members, phones, lands and crops take the farmer's (a
+  household its head's). A farmer never approved takes its last change, and
+  `farmer-profile-migration`.
+- **Foundational id.** It is the UID (FIN), else the FAN, without spaces (farmer
+  profile writes a FIN as `0000 0000 0000`). Gen2 takes 12 or 16 digits only:
+  a value that is not is left out and reported, and the FAN is used when the
+  UID is not valid. `national_id_masked` is twelve `*` and its last four
+  digits.
 - **Crop disease.** The registry's `INFESTATION_AGENT` list is coarser than
   farmer profile's diseases. A disease without an agent of its own becomes
   `AGENT_OTHER`, and its name is reported.

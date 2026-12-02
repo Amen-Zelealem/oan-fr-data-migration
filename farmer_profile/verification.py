@@ -9,7 +9,11 @@
   check agrees with it.
 - The registry on its own: links resolve, one head per household, coded
   values are in their code lists, locations carry a hierarchy, the registry's
-  hooks ran, and functional ids are there or queued.
+  hooks ran, functional ids are there or queued, and Fayda IDs are 12 or 16
+  digits, masked as the registry masks them.
+
+A record is the migration's when migration.migrated_record has it (tracking.mine):
+created_by is farmer profile's user who created it.
 """
 import collections
 import decimal
@@ -19,7 +23,8 @@ from datetime import date, datetime
 from sqlalchemy import select, text
 
 from . import fieldmap as F
-from .transform import MIGRATED_BY, record_id
+from .tracking import mine
+from .transform import FAYDA, MASK, record_id
 
 PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
 # Kept per column; every difference is in differences.csv
@@ -195,8 +200,17 @@ def progress_checks(engine, models, checks, left_out):
     failed, changed = left_out["FAILED"], left_out["CHANGED"]
     checks.add("Progress", "no household failed", 0, len(failed),
                detail=("not in the registry: " + ", ".join(failed[:20])) if failed else "")
-    checks.add("Progress", "no household changed in farmer profile since it was migrated", 0, len(changed), warn_only=True,
-               detail=("not compared; correct them in the registry: " + ", ".join(changed[:20])) if changed else "")
+    checks.add("Progress", "no household changed in farmer profile since the last run", 0, len(changed), warn_only=True,
+               detail=("not compared; the next run of migrate.py --all updates them: " + ", ".join(changed[:20]))
+               if changed else "")
+    conflict = left_out["CONFLICT"]
+    checks.add("Progress", "no conflict: changed in farmer profile and edited in the registry", 0, len(conflict),
+               warn_only=True, detail=("not compared; see the migration report, sheet Conflicts: " + ", ".join(conflict[:20]))
+               if conflict else "")
+    edited = left_out["EDITED"]
+    checks.add("Progress", "no household edited in the registry since it was migrated", 0, len(edited), warn_only=True,
+               detail=("not compared: the registry's values are the ones that count now: " + ", ".join(edited[:20]))
+               if edited else "")
     for kind, n in tracking.missing_records(engine, models).items():
         checks.add("Progress", f"every {kind} recorded as migrated is in the registry", 0, n)
 
@@ -207,7 +221,9 @@ def existing_members(engine, models, wanted) -> list:
     with engine.connect() as conn:
         for i in range(0, len(wanted), 10000):
             of = {rid: key for key, rid in wanted[i:i + 10000]}
-            for rid in conn.execute(text(f"SELECT internal_record_id FROM {table} WHERE internal_record_id = ANY(:ids)"),
+            # one set inactive (the farmer joined a household since) is not a household of their own any more
+            for rid in conn.execute(text(f"SELECT internal_record_id FROM {table} WHERE internal_record_id = ANY(:ids) "
+                                         "AND record_status IS DISTINCT FROM 'INACTIVE'"),
                                     {"ids": list(of)}).scalars():
                 out.add(of[rid])
     return sorted(out)
@@ -228,44 +244,56 @@ def structure_checks(one, models, checks, mine):
                 f"(SELECT 1 FROM {t(parent)} p WHERE p.internal_record_id = c.link_internal_record_id)")
         checks.add("Registry", f"every {child} links to a {parent}", 0, n)
 
-    n = one(f"""SELECT count(*) FROM {t('Household')} h WHERE {mine('h')} AND
+    # records set inactive (no longer in farmer profile) are no household's head or farmer's number
+    live = lambda x: f"{x}.record_status IS DISTINCT FROM 'INACTIVE'"  # noqa: E731
+    n = one(f"""SELECT count(*) FROM {t('Household')} h WHERE {mine('h')} AND {live('h')} AND
                 (SELECT count(*) FROM {t('HouseholdMember')} m
-                  WHERE m.link_internal_record_id = h.internal_record_id AND m.is_head) <> 1""")
+                  WHERE m.link_internal_record_id = h.internal_record_id AND m.is_head AND {live('m')}) <> 1""")
     checks.add("Registry", "every household has exactly one head member", 0, n)
 
     n = one(f"""SELECT count(*) FROM (SELECT p.link_internal_record_id FROM {t('FarmerPhone')} p WHERE {mine('p')}
-                GROUP BY 1 HAVING count(*) FILTER (WHERE is_primary) <> 1) x""")
+                AND {live('p')} GROUP BY 1 HAVING count(*) FILTER (WHERE is_primary) <> 1) x""")
     checks.add("Registry", "every farmer with a phone has exactly one primary number", 0, n)
 
 
 def registry_checks(conn, models, master, checks):
     t = lambda reg: getattr(models, f"G2PRegister{reg}").__tablename__
-    one = lambda sql, **p: conn.execute(text(sql), {"by": MIGRATED_BY, **p}).scalar()
-    structure_checks(one, models, checks, lambda a: f"{a}.created_by = :by")
+    one = lambda sql, **p: conn.execute(text(sql), p).scalar()
+    structure_checks(one, models, checks, mine)
 
     for reg in F.WRITTEN:
-        n = one(f"SELECT count(*) FROM {t(reg)} WHERE created_by = :by AND (record_name IS NULL OR search_text IS NULL)")
+        n = one(f"SELECT count(*) FROM {t(reg)} r WHERE {mine('r')} AND (record_name IS NULL OR search_text IS NULL)")
         checks.add("Registry", f"{reg}: records the registry gave a name and search text", 0, n, warn_only=True,
                    detail=f"{n} have none: the registry builds them from fields that are empty here (for a crop, "
                           "its commodity, e.g. one Master Data does not have)" if n else "")
     for reg in ("Farmer", "Household"):
-        n = one(f"SELECT count(*) FROM {t(reg)} WHERE created_by = :by AND geo_lowest_level_value_id IS NOT NULL "
+        n = one(f"SELECT count(*) FROM {t(reg)} r WHERE {mine('r')} AND geo_lowest_level_value_id IS NOT NULL "
                 f"AND (geo_code_hierarchy_json IS NULL OR geo_code_hierarchy_json->'hierarchy'->-1->>'level_value_id' "
                 f"<> geo_lowest_level_value_id)")
         checks.add("Registry", f"{reg}: the location's hierarchy ends at its P-code", 0, n)
-        n = one(f"SELECT count(*) FROM {t(reg)} WHERE created_by = :by AND geo_lowest_level_value_id IS NULL")
-        total = one(f"SELECT count(*) FROM {t(reg)} WHERE created_by = :by")
+        n = one(f"SELECT count(*) FROM {t(reg)} r WHERE {mine('r')} AND geo_lowest_level_value_id IS NULL")
+        total = one(f"SELECT count(*) FROM {t(reg)} r WHERE {mine('r')}")
         checks.add("Registry", f"{reg}: records with a location", total, total - n, ok=not n, warn_only=True,
                    detail=f"{n} without one (no P-code for any level: see the migration's issues)" if n else "")
-        n = one(f"""SELECT count(*) FROM {t(reg)} r WHERE r.created_by = :by AND (r.functional_record_id IS NULL
+        n = one(f"""SELECT count(*) FROM {t(reg)} r WHERE {mine('r')} AND (r.functional_record_id IS NULL
                     OR (r.functional_record_id LIKE 'TEMP-%%' AND NOT EXISTS (SELECT 1 FROM g2p_functional_id_generation_queue q
                          WHERE q.internal_record_id = r.internal_record_id)))""")
         checks.add("Registry", f"{reg}: a functional id, or one queued", 0, n,
                    detail="run migrate.py --finalize-only to queue them" if n else "")
         n = one(f"""SELECT count(*) FROM {t(reg)} r JOIN g2p_functional_id_generation_queue q
                     ON q.internal_record_id = r.internal_record_id
-                    WHERE r.created_by = :by AND q.id_allocation_status = 'FAILED'""")
+                    WHERE {mine('r')} AND q.id_allocation_status = 'FAILED'""")
         checks.add("Registry", f"{reg}: functional id allocations that failed", 0, n, warn_only=True)
+
+    # On the registry's values, not the transform's: Gen2's forms take a FIN or a FAN, digits only
+    farmers = t("Farmer")
+    n = one(f"SELECT count(*) FROM {farmers} r WHERE {mine('r')} AND r.foundational_id IS NOT NULL "
+            f"AND r.foundational_id !~ '{FAYDA.pattern}'")
+    checks.add("Registry", "Farmer: every Fayda ID is 12 or 16 digits", 0, n,
+               detail=f"{n} are not: Gen2's forms take a FIN (12 digits) or a FAN (16), without spaces" if n else "")
+    n = one(f"SELECT count(*) FROM {farmers} r WHERE {mine('r')} AND r.national_id_masked IS DISTINCT FROM "
+            "CASE WHEN r.foundational_id IS NOT NULL THEN :mask || right(r.foundational_id, 4) END", mask=MASK)
+    checks.add("Registry", "Farmer: national_id_masked is the Fayda ID masked", 0, n)
 
     _code_checks(conn, models, master, checks)
     _location_checks(conn, models, master, checks)
@@ -277,8 +305,8 @@ def _location_checks(conn, models, master, checks):
                              ("Land", "land_kebele")):
         table = getattr(models, f"G2PRegister{register}").__tablename__
         bad, total = collections.Counter(), 0
-        for value, n in conn.execute(text(f'SELECT "{column}", count(*) FROM {table} WHERE created_by = :by '
-                                          f'AND "{column}" IS NOT NULL GROUP BY 1'), {"by": MIGRATED_BY}).all():
+        for value, n in conn.execute(text(f'SELECT "{column}", count(*) FROM {table} r WHERE {mine("r")} '
+                                          f'AND "{column}" IS NOT NULL GROUP BY 1')).all():
             total += n
             if value not in master.nodes:
                 bad[value] += n
@@ -303,9 +331,8 @@ def _code_checks(conn, models, master, checks):
             continue
         bad, total = collections.Counter(), 0
         # grouped as text: json columns have no equality
-        for value, n in conn.execute(text(f'SELECT "{column}"::text, count(*) FROM {cls.__tablename__} '
-                                          f'WHERE created_by = :by AND "{column}" IS NOT NULL GROUP BY 1'),
-                                     {"by": MIGRATED_BY}).all():
+        for value, n in conn.execute(text(f'SELECT "{column}"::text, count(*) FROM {cls.__tablename__} r '
+                                          f'WHERE {mine("r")} AND "{column}" IS NOT NULL GROUP BY 1')).all():
             if str(cls.__table__.columns[column].type).upper() in ("JSON", "JSONB"):
                 value = json.loads(value)
             values = value if isinstance(value, list) else [value]
