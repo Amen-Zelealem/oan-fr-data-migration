@@ -24,7 +24,7 @@ CREATE TABLE res_partner (
   gf_name_amh varchar, first_name_other varchar, family_name_other varchar, gf_name_other varchar, gender varchar,
   birthdate date, age_int integer, martial_status varchar, education varchar, is_disabled varchar, farming_type varchar,
   has_personal_phone varchar, has_national_id varchar, hh_is_household_head varchar, is_psnp_user boolean, email varchar,
-  registration_date date, partner_latitude numeric, partner_longitude numeric, farmer_id varchar, state varchar DEFAULT 'approved',
+  registration_date date, partner_latitude numeric, partner_longitude numeric, farmer_id varchar, unique_id varchar, state varchar DEFAULT 'approved',
   rejection_reason text, odk_instance_id varchar, size_of_family integer, number_of_children_in_family integer,
   number_of_males_in_family integer, number_of_females_in_family integer, other_family_member_own_land varchar,
   other_farmer_in_hh varchar, father_included boolean, mother_included boolean, is_farmer varchar, occupation varchar,

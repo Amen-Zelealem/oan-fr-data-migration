@@ -19,6 +19,10 @@ SELECT register_id, register_mnemonic, functional_id_generation_required, comple
 """
 
 
+# A statement that only checks: it raises, and counts nothing
+CHECK = "check: "
+
+
 def _literal(value: str) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
@@ -36,6 +40,17 @@ def statements(engine, completion_scores=True) -> list[tuple[str, str]]:
             continue
         table, rid = cls.__tablename__, _literal(register_id)
         if ids_required:
+            # The registry's allocation worker writes the number it gets over whatever the record has. A record
+            # that has its number (a farmer's from Gen1) and a request still waiting would lose it.
+            out.append((f"{CHECK}{mnemonic}: no record with a number is waiting for another", f"""DO $guard$
+BEGIN
+  IF EXISTS (SELECT 1 FROM {table} r JOIN g2p_functional_id_generation_queue q
+                ON q.register_id = {rid} AND q.internal_record_id = r.internal_record_id
+             WHERE {mine('r')} AND coalesce(r.functional_record_id, '') <> ''
+               AND r.functional_record_id NOT LIKE 'TEMP-%' AND q.id_allocation_status IN ('PENDING', 'PROCESSING')) THEN
+    RAISE EXCEPTION '{mnemonic} records that have their number (e.g. from Gen1) are waiting in g2p_functional_id_generation_queue for another: the allocation worker would write over it. Remove those requests first';
+  END IF;
+END $guard$"""))
             out.append((f"{mnemonic}: functional ids queued", f"""WITH todo AS (
     SELECT r.internal_record_id FROM {table} r
      WHERE {mine('r')} AND (r.functional_record_id IS NULL OR r.functional_record_id = '')
@@ -96,6 +111,8 @@ def queue(engine, log, completion_scores=True, before=None) -> dict:
             before(cur)
         for label, sql in statements(engine, completion_scores):
             cur.execute(sql)
+            if label.startswith(CHECK):
+                continue
             counts[label] = cur.rowcount
             log.info("%s: %d", label, cur.rowcount)
         raw.commit()
