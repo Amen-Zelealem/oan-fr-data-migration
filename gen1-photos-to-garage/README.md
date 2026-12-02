@@ -130,6 +130,23 @@ Each `export` or `run` creates `out/photos-<date-time>/` (`--out` or
 | `upload-<date-time>.csv`, `check-<date-time>.csv` | the result of each upload and check |
 | `summary.json` | the counts of each step |
 
+**Disk space and personal data.** `export` and `run` both write every photo to
+the run folder before or while it is uploaded: each farmer's original and its
+Gen2 photo (at most 100 KB). Before a full run, check that the disk has room for
+the total size of the photos in Gen1 plus about 100 KB per farmer, for example:
+
+```sql
+SELECT pg_size_pretty(sum(a.file_size)), count(*)
+  FROM ir_attachment a JOIN res_partner p ON p.id = a.res_id
+ WHERE a.res_model = 'res.partner' AND a.res_field = 'image_1920'
+   AND p.is_registrant AND NOT p.is_group AND p.active;
+```
+
+The run folder holds every farmer's photo, so it is personal data: run it on a
+machine and disk meant for that, give the folder the same access rules as the
+databases, and delete `photos/` once `check` has passed (keep `manifest.csv`,
+`issues.csv` and the summaries: the linking step and the sign-off use them).
+
 `gen2_farmer_id` is the `internal_record_id` that `migrate.py` gives the
 farmer: uuid5 of `farmer-profile/farmer/<odoo id>`. `document_id` is a fixed
 id for the photo: uuid5 of `farmer-profile/photo/<odoo id>`. The step that
