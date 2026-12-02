@@ -104,6 +104,10 @@ What `apply` writes in Gen2, and nothing else:
 | `storage_file.registrant_id` (the farmer's documents) | `g2p_register_section_documents`, section `farmer_documents`: tag *Land Certificate* to slots `land_document_1..5`, other files to `other_document_1..5` |
 | — | `migration.document_map`: one row per Gen1 reference, with the old and new reference |
 
+`migration.document_map` is defined in `deploy/migration-schema.sql`, with the database
+migration's tables. `apply` creates it from that file when it is missing, if its user may;
+otherwise a DBA runs the file once (running it again is safe).
+
 A Gen2 land that already has another certificate is not changed: the row is
 reported (`kept_gen2`). Slots held by documents added in Gen2 are left alone.
 

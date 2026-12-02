@@ -209,3 +209,29 @@ CREATE TABLE IF NOT EXISTS migration.history_version (
   run_id             text NOT NULL
 );
 CREATE INDEX IF NOT EXISTS history_version_record ON migration.history_version (internal_record_id);
+
+-- One row per Gen1 document reference: the old MinIO reference, the new Garage
+-- reference and the Gen2 record, so each document can be validated per record.
+CREATE TABLE IF NOT EXISTS migration.document_map (
+  entity                  text   NOT NULL,   -- land or farmer
+  gen1_record_id          bigint NOT NULL,   -- Odoo id of the land or the farmer
+  gen1_storage_file_id    bigint NOT NULL,   -- the old MinIO reference: Gen1 storage_file.id
+  functional_record_id    text,              -- the farmer's FR- id
+  gen2_internal_record_id text,              -- the Gen2 land or farmer
+  document_kind           text,              -- land_certificate, land_document, other_document
+  label                   text,              -- the slot in Gen2's farmer documents section
+  minio_bucket            text,
+  minio_key               text,
+  file_name               text,
+  gen1_checksum           text,              -- SHA-1, as Odoo computed it
+  size                    bigint,
+  mimetype                text,
+  gen2_document_id        text,              -- the new reference: g2p_registry_documents.document_id
+  garage_bucket           text,
+  garage_key              text,
+  status                  text   NOT NULL,
+  note                    text,
+  run_id                  text,
+  updated_at              timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (entity, gen1_record_id, gen1_storage_file_id)
+);

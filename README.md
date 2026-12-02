@@ -337,10 +337,11 @@ command to run.
 
 **The tables** are in the schema `migration` of the registry's database
 (`deploy/migration-schema.sql`): `run`, `household_progress`, `migrated_record`,
-`issue`, `change`. A run creates them, or brings an earlier version's up to date,
-if it may; otherwise a DBA runs the file (running it again is safe). They hold
-personal data: give them the access rules of the register tables. A dry run
-doesn't write them.
+`issue`, `change`, and `document_map` for the documents step
+(`minio-to-garage/map_documents.py`). A run creates them, or brings an earlier
+version's up to date, if it may; otherwise a DBA runs the file (running it
+again is safe). They hold personal data: give them the access rules of the
+register tables. A dry run doesn't write them.
 
 `migrated_record` has every record that is in, with its id in farmer profile (Odoo)
 and its id in the registry: farmers, households, members, phones, lands and crops,

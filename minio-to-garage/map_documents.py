@@ -60,34 +60,8 @@ MAP_COLUMNS = [
     "gen2_document_id", "garage_bucket", "garage_key", "status", "note",
 ]
 
-SCHEMA = """
-CREATE SCHEMA IF NOT EXISTS migration;
--- One row per Gen1 document reference: the old MinIO reference, the new Garage
--- reference and the Gen2 record, so each document can be validated per record.
-CREATE TABLE IF NOT EXISTS migration.document_map (
-  entity                  text   NOT NULL,   -- land or farmer
-  gen1_record_id          bigint NOT NULL,   -- Odoo id of the land or the farmer
-  gen1_storage_file_id    bigint NOT NULL,   -- the old MinIO reference: Gen1 storage_file.id
-  functional_record_id    text,              -- the farmer's FR- id
-  gen2_internal_record_id text,              -- the Gen2 land or farmer
-  document_kind           text,              -- land_certificate, land_document, other_document
-  label                   text,              -- the slot in Gen2's farmer documents section
-  minio_bucket            text,
-  minio_key               text,
-  file_name               text,
-  gen1_checksum           text,              -- SHA-1, as Odoo computed it
-  size                    bigint,
-  mimetype                text,
-  gen2_document_id        text,              -- the new reference: g2p_registry_documents.document_id
-  garage_bucket           text,
-  garage_key              text,
-  status                  text   NOT NULL,
-  note                    text,
-  run_id                  text,
-  updated_at              timestamptz NOT NULL DEFAULT clock_timestamp(),
-  PRIMARY KEY (entity, gen1_record_id, gen1_storage_file_id)
-);
-"""
+# migration.document_map is in deploy/migration-schema.sql, with the database migration's tables
+SCHEMA_SQL = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "deploy", "migration-schema.sql")
 
 # Every Gen1 file row: its key in MinIO is the backend's directory (empty for ATI) + relative_path
 FILES = """
@@ -388,11 +362,31 @@ def cmd_plan(args, write=False):
     return 0 if counts[LINKED] == len(map_rows) and not orphans else 1
 
 
+def ensure_schema(dst):
+    """Create migration.document_map from deploy/migration-schema.sql when it is missing, as migrate.py
+    creates its tables. The file is safe to run again; without the right, a DBA runs it once."""
+    import psycopg2
+    if rows(dst, "SELECT 1 FROM information_schema.tables WHERE table_schema = 'migration' "
+                 "AND table_name = 'document_map'"):
+        return
+    try:
+        with open(SCHEMA_SQL, encoding="utf-8") as f:
+            sql = f.read()
+    except OSError as exc:
+        raise SetupError(f"migration.document_map is missing, and {exc.filename} cannot be read: run this script "
+                         "from a checkout of the repository, or have a DBA run deploy/migration-schema.sql") from exc
+    try:
+        with dst, dst.cursor() as cur:
+            cur.execute(sql)
+    except psycopg2.errors.InsufficientPrivilege as exc:
+        raise SetupError(f"migration.document_map is missing, and this user may not create it ({str(exc).strip()}): "
+                         "have a DBA run deploy/migration-schema.sql") from exc
+
+
 def apply(dst, map_rows, run_id):
     """Register and link the rows with status ok, in batches; every row goes to migration.document_map."""
     from psycopg2.extras import execute_values
-    with dst, dst.cursor() as cur:
-        cur.execute(SCHEMA)
+    ensure_schema(dst)
     for start in range(0, len(map_rows), 500):
         batch = map_rows[start:start + 500]
         with dst, dst.cursor() as cur:
