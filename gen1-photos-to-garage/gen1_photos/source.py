@@ -6,8 +6,8 @@ import time
 from pathlib import Path
 
 from . import die, log
-from .image import to_image
-from .manifest import HEADER, Photo, gen2_ids, object_key, row_of, save_summary, write_csv
+from .image import shrink, to_image
+from .manifest import HEADER, Photo, gen2_ids, object_key, prefixes, row_of, save_summary, write_csv
 
 # Same farmers as farmer_profile/source.py
 IN_SCOPE = "p.is_registrant AND NOT p.is_group AND p.active"
@@ -44,11 +44,11 @@ def problem(raw, where, checksum, mimetype):
 
 
 def export(a, run: Path, on_photo=None) -> int:
-    """Streams the photos into files; on_photo(photo, bytes) gets each one as it is written."""
+    """Streams the photos into files; on_photo(photo, gen2 bytes, original bytes) gets each one as it is written."""
     import psycopg2
 
     dsn = os.environ.get("SOURCE_DSN") or die("SOURCE_DSN is not set")
-    prefix = os.environ.get("PHOTO_PREFIX", "farmer-profile/photo/")
+    prefix, original_prefix = prefixes()
     filestore = Path(a.filestore) if a.filestore else None
     scope, params = IN_SCOPE, []
     if a.ids:
@@ -84,20 +84,29 @@ def export(a, run: Path, on_photo=None) -> int:
                 issues.append((pid, farmer_id or "", att_id, *issue))
                 continue
 
-            data, ext, ctype, was_b64 = image
-            key = object_key(prefix, pid, ext)
-            path = run / "photos" / key
-            if path.parent not in made:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                made.add(path.parent)
-            path.write_bytes(data)
-            photo = Photo(pid, farmer_id or "", att_id, *gen2_ids(pid), key, f"photos/{key}", ctype, len(data),
+            original, ext, ctype, was_b64 = image
+            small = shrink(original)
+            if not small:
+                issues.append((pid, farmer_id or "", att_id, "cannot_shrink",
+                               f"{ctype} cannot be opened as a raster image (Pillow)"))
+                continue
+            data, width, height = small
+            key, original_key = object_key(prefix, pid, "jpg"), object_key(original_prefix, pid, ext)
+            for k, content in ((key, data), (original_key, original)):
+                path = run / "photos" / k
+                if path.parent not in made:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    made.add(path.parent)
+                path.write_bytes(content)
+            photo = Photo(pid, farmer_id or "", att_id, *gen2_ids(pid), key, f"photos/{key}", "image/jpeg", len(data),
                           hashlib.md5(data).hexdigest(), hashlib.sha256(data).hexdigest(), where, was_b64,
-                          write_date.isoformat() if write_date else "")
+                          write_date.isoformat() if write_date else "",
+                          original_key, f"photos/{original_key}", ctype, len(original),
+                          hashlib.md5(original).hexdigest(), hashlib.sha256(original).hexdigest(), width, height)
             manifest.writerow(row_of(photo))
             if on_photo:
-                on_photo(photo, data)
-            n, size = n + 1, size + len(data)
+                on_photo(photo, data, original)
+            n, size = n + 1, size + len(data) + len(original)
             counts[where] += 1
             counts["base64"] += was_b64
             if n % 5000 == 0:

@@ -2,10 +2,10 @@
 
 For every photo in the run's manifest:
   1. PostgreSQL hashes the stored value itself (sha256 of db_datas)
-  2. the file on disk is hashed
-  3. the object is downloaded back from Garage and hashed
-  4. the downloaded bytes are opened as an image (Pillow)
-  5. optionally, matched to an original image file (--originals DIR)
+  2. the original's file on disk is hashed
+  3. the original is downloaded back from Garage and hashed: it must equal the database value
+  4. the Gen2 photo is downloaded and must be a JPEG of at most 750 px and 100 KB
+  5. optionally, the original is matched to an original image file (--originals DIR)
 Writes proof.html (with the photos) into the run folder. Exit 0 only if every check passes.
 
   python prove.py --run out/photos-<date-time> [--originals ../images]
@@ -60,31 +60,40 @@ def main():
             name, farmer_id, unique_id, res_field, mimetype, db_len, db_sha, db_datas = cur.fetchone()
         if m["was_base64"] == "True":  # stored as text: compare with what it decodes to
             db_sha = hashlib.sha256(base64.b64decode(bytes(db_datas))).hexdigest()
-        file_sha = hashlib.sha256((run / m["file"]).read_bytes()).hexdigest()
-        obj = s3.get_object(Bucket=bucket, Key=m["object_key"])
+        file_sha = hashlib.sha256((run / m["original_file"]).read_bytes()).hexdigest()
+        obj = s3.get_object(Bucket=bucket, Key=m["original_key"])
         body = obj["Body"].read()
         g_sha = hashlib.sha256(body).hexdigest()
-        image, image_err = None, ""
+        gen2 = s3.get_object(Bucket=bucket, Key=m["object_key"])
+        gen2_body = gen2["Body"].read()
+        image, image_err, gen2_ok = None, "", False
         try:
             img = Image.open(io.BytesIO(body))
             img.load()
             image = f"{img.format} {img.width}x{img.height}"
+            small = Image.open(io.BytesIO(gen2_body))
+            small.load()
+            gen2_ok = small.format == "JPEG" and max(small.size) <= 750 and len(gen2_body) <= 100 * 1024
+            image += f" -> Gen2 {small.format} {small.width}x{small.height}, {len(gen2_body):,} bytes"
         except Exception as e:  # noqa: BLE001
             image_err = str(e)
         checks = {
             "farmer_id is FR-<unique_id>": bool(unique_id) and farmer_id == f"FR-{unique_id}" == m["farmer_id"],
             "attachment is the original (image_1920)": res_field == "image_1920",
-            "file = database": file_sha == db_sha,
-            "Garage = database": g_sha == db_sha,
-            "Garage content type": obj["ContentType"] == m["content_type"],
-            "opens as an image": image is not None,
+            "original file = database": file_sha == db_sha,
+            "original in Garage = database": g_sha == db_sha,
+            "original content type": obj["ContentType"] == m["original_content_type"],
+            "original opens as an image": image is not None,
+            "Gen2 photo is a JPEG, <= 750 px, <= 100 KB": gen2_ok,
+            "Gen2 photo = manifest": hashlib.sha256(gen2_body).hexdigest() == m["sha256"],
         }
         if originals:
             checks["matches an original file"] = g_sha in originals
         ok = all(checks.values())
         all_ok &= ok
         rows.append({"partner_id": m["partner_id"], "name": name, "farmer_id": farmer_id,
-                     "gen2_farmer_id": m["gen2_farmer_id"], "key": m["object_key"], "size": len(body),
+                     "gen2_farmer_id": m["gen2_farmer_id"], "key": m["object_key"], "original_key": m["original_key"], "size": len(body),
+                     "gen2_src": f"data:image/jpeg;base64,{base64.b64encode(gen2_body).decode()}",
                      "content_type": obj["ContentType"], "image": image or f"ERROR {image_err}",
                      "db_sha": db_sha, "garage_sha": g_sha, "original": originals.get(g_sha, ""),
                      "checks": checks, "ok": ok,
@@ -93,7 +102,7 @@ def main():
     issues = list(csv.DictReader(open(run / "issues.csv", encoding="utf-8")))
     summary = json.loads((run / "summary.json").read_text())
     for r in rows:
-        print(("PASS" if r["ok"] else "FAIL"), r["partner_id"], r["farmer_id"], r["name"], r["key"],
+        print(("PASS" if r["ok"] else "FAIL"), r["partner_id"], r["farmer_id"], r["name"], r["key"], r["original_key"],
               r["image"], f"sha256 {r['garage_sha'][:16]}…", f"= {r['original']}" if r["original"] else "")
         for c, v in r["checks"].items():
             if not v:
@@ -109,16 +118,17 @@ def page(rows, issues, summary, all_ok):
     e = html.escape
     cards = "".join(f"""
 <div class="card {'ok' if r['ok'] else 'bad'}">
-  <img src="{r['src']}" alt="">
+  <img src="{r['gen2_src']}" alt="">
   <h3>{e(r['name'])}</h3>
   <dl>
     <dt>Farmer ID</dt><dd>{e(r['farmer_id'] or '')}</dd>
     <dt>Odoo partner</dt><dd>{e(r['partner_id'])}</dd>
     <dt>Gen2 farmer id</dt><dd class="mono">{e(r['gen2_farmer_id'])}</dd>
-    <dt>Garage key</dt><dd class="mono">{e(r['key'])}</dd>
-    <dt>Image</dt><dd>{e(r['image'])}, {r['size']:,} bytes, {e(r['content_type'])}</dd>
+    <dt>Gen2 photo key</dt><dd class="mono">{e(r['key'])}</dd>
+    <dt>Original key</dt><dd class="mono">{e(r['original_key'])}</dd>
+    <dt>Original</dt><dd>{e(r['image'])}; original {r['size']:,} bytes, {e(r['content_type'])}</dd>
     <dt>SHA-256 in DB</dt><dd class="mono">{r['db_sha'][:32]}…</dd>
-    <dt>SHA-256 in Garage</dt><dd class="mono">{r['garage_sha'][:32]}…</dd>
+    <dt>SHA-256 of original in Garage</dt><dd class="mono">{r['garage_sha'][:32]}…</dd>
     {f"<dt>Original file</dt><dd>{e(r['original'])}</dd>" if r['original'] else ""}
   </dl>
   <ul>{''.join(f"<li class={'y' if v else 'n'}>{'✓' if v else '✗'} {e(c)}</li>" for c, v in r['checks'].items())}</ul>
@@ -143,7 +153,7 @@ dl{{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px}} dt
 table{{border-collapse:collapse;width:100%;background:var(--card)}} td,th{{border:1px solid var(--line);padding:6px 8px;text-align:left;font-size:13px}}
 </style></head><body><main>
 <h1>Gen1 photo migration: proof</h1>
-<div class="mut">Every check is done independently of the migration tool: PostgreSQL hashes the stored value, the object is downloaded back from Garage and opened as an image.</div>
+<div class="mut">Every check is done independently of the migration tool: PostgreSQL hashes the stored value, the object is downloaded back from Garage and opened as an image; the Gen2 photo is checked against Gen2's size limits.</div>
 <div class="verdict">{'✓ All photos proven identical, database → file → Garage' if all_ok else '✗ Some checks failed'}</div>
 <div class="stats">
 <div class="stat"><b>{ex.get('farmers_in_scope','')}</b>farmers in scope</div>

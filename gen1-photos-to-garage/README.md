@@ -3,8 +3,9 @@
 Moves the farmer profile (Gen1) farmers' photos to Garage. Gen1 does not keep
 the photos as files: Odoo stores each one as binary in its database
 (`ir_attachment.db_datas`). This tool reads that binary, writes it back out as
-the image file it was (`.jpg`, `.png`, `.webp`, ...), and uploads the files to
-Garage.
+the image file it was (`.jpg`, `.png`, `.webp`, ...), and uploads two files per
+farmer to Garage: a small photo for Gen2 and the untouched original (see
+"Two files per farmer").
 
 It only reads Gen1 (a read-only connection) and never deletes anything in
 Garage.
@@ -14,7 +15,7 @@ Garage.
 ```
 photos_to_garage.py         the command: run | export | upload | check
 gen1_photos/
-  image.py                  what image a stored value holds (format, base64)
+  image.py                  what image a stored value holds (format, base64), and shrinking it
   source.py                 export: Gen1's database -> image files + manifest
   garage.py                 Garage: listing, parallel upload, check
   manifest.py               the run folder's files
@@ -48,6 +49,29 @@ in Garage. A photo that fails a check is not exported. It is listed in
 The farmers are the ones the migration takes (`farmer_profile/source.py`):
 registrants that are people and are not archived.
 
+## Two files per farmer
+
+Gen2 keeps one photo per farmer and shows it by scaling the whole file down to
+120-160 px, so it expects small photos: its photo widget saves a JPEG of at
+most 750 px and 100 KB, and the DCI lookup leaves out any photo over 2 MB.
+Gen1's `image_1920` can be 1920 px and any size. So each farmer gets:
+
+| Object | What | Used for |
+|---|---|---|
+| `<PHOTO_PREFIX><id>.jpg` | the Gen2 photo: JPEG, longest side at most 750 px, at most 100 KB | `record_image_document_id` in the linking step |
+| `<ORIGINAL_PREFIX><id>.<ext>` | the Gen1 original, byte for byte | the archive: not shown in Gen2, found through the manifest |
+
+The Gen2 photo is made by scaling the original down in one go (no crop,
+so a face that is not centred is not cut off; Gen2's own widget crops to 4:5).
+It goes through these steps: apply the EXIF rotation, flatten any transparency
+onto white, scale to 750 px at most, save as JPEG at quality 82, and lower the
+quality (then the size) until it is at most 100 KB. A JPEG that already fits is
+used as it is. An image Pillow cannot open (SVG, HEIC, a damaged file) is listed
+in `issues.csv` as `cannot_shrink`, and neither file is uploaded for that farmer.
+
+Older photos (replaced before the migration) are only in Gen1's change log. They
+belong to the history archive, not here.
+
 ## Set up
 
 Python 3.10 or later:
@@ -65,7 +89,8 @@ Settings come from the environment. The names match the rest of the repository:
 | `GARAGE_ACCESS_KEY_ID`, `GARAGE_SECRET_ACCESS_KEY` | a Garage key with read and write on the bucket |
 | `GARAGE_REGION` | default `us-east-1` (see `minio-to-garage/README.md`, "Region") |
 | `GARAGE_BUCKET` | default `documents`, Gen2's documents bucket |
-| `PHOTO_PREFIX` | object key prefix, default `farmer-profile/photo/` |
+| `PHOTO_PREFIX` | key prefix of the Gen2 photos, default `farmer-profile/photo/` |
+| `ORIGINAL_PREFIX` | key prefix of the originals, default `farmer-profile/photo-original/` |
 
 ## Use
 
@@ -95,8 +120,8 @@ Each `export` or `run` creates `out/photos-<date-time>/` (`--out` or
 
 | File | What |
 |---|---|
-| `photos/<object key>` | the image files, exactly as uploaded |
-| `manifest.csv` | one row per photo: Odoo partner id, `farmer_id`, attachment id, `gen2_farmer_id`, `document_id`, object key, content type, size, MD5, SHA-256, where it was stored, whether it was base64 |
+| `photos/<object key>` | the image files, exactly as uploaded: the Gen2 photo and the original |
+| `manifest.csv` | one row per photo: Odoo partner id, `farmer_id`, attachment id, `gen2_farmer_id`, `document_id`, the Gen2 photo's object key, content type, size, MD5, SHA-256, where it was stored, whether it was base64, the same for the original (`original_*`), and the Gen2 photo's width and height. `check` covers both files |
 | `issues.csv` | the photos not exported, and why |
 | `upload-<date-time>.csv`, `check-<date-time>.csv` | the result of each upload and check |
 | `summary.json` | the counts of each step |
@@ -120,7 +145,8 @@ part of this tool.
 
 ### Safe to run again
 
-- Object keys are fixed: `<PHOTO_PREFIX><Odoo partner id>.<ext>`.
+- Object keys are fixed: `<PHOTO_PREFIX><Odoo partner id>.jpg` and `<ORIGINAL_PREFIX><Odoo partner id>.<ext>`.
+- The shrunk photo is the same on every run with the same Pillow version. After a Pillow upgrade it may differ by a few bytes: `upload` then reports it as `different`.
 - `upload` skips an object that is already in Garage with the same size and
   MD5. A stopped upload just needs to be run again.
 - Every upload is sent with `Content-MD5`, so Garage refuses it if a byte
@@ -136,7 +162,7 @@ CSV), 2 = setup error.
 
 ```sh
 python -m pytest gen1-photos-to-garage/tests   # unit tests
-./gen1-photos-to-garage/tests/test_local.sh     # end to end, Docker: 21 checks
+./gen1-photos-to-garage/tests/test_local.sh     # end to end, Docker: 28 checks
 ```
 
 `test_local.sh` uses `postgres:16`, `dxflrs/garage:v2.1.0` and

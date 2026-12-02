@@ -77,10 +77,15 @@ def script(*args):
         print(r.stdout, r.stderr)
     return r.returncode, r.stdout + r.stderr
 
-img = lambda head, n: head + os.urandom(n)
-JPG = img(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00", 30000)
-PNG = img(b"\x89PNG\r\n\x1a\n", 20000)
-WEBP = img(b"RIFF\x00\x00\x00\x00WEBPVP8 ", 5000)
+import io
+from PIL import Image
+def make(fmt, w, h, mode="RGB"):
+    im = Image.frombytes(mode, (w, h), os.urandom(w * h * len(mode)))  # noise: does not compress
+    out = io.BytesIO(); im.save(out, fmt); return out.getvalue()
+JPG = make("JPEG", 1920, 1440)       # larger than Gen2 allows, in pixels and bytes
+PNG = make("PNG", 500, 700, "RGBA")  # with transparency
+WEBP = make("WEBP", 300, 400)
+GIF = b"GIF89a" + b"\x00" * 30      # looks like an image, cannot be opened
 sha1 = lambda b: hashlib.sha1(b).hexdigest()
 
 # --- Gen1
@@ -93,7 +98,8 @@ farmers = [(101, "FR-101", True, False, True), (102, "FR-102", True, False, True
            (104, None, True, False, True), (105, None, True, False, True), (106, None, True, False, True),
            (107, None, True, False, False),   # archived
            (108, None, True, True, True),     # a group
-           (109, None, True, False, True)]    # no photo
+           (109, None, True, False, True),    # no photo
+           (110, None, True, False, True)]    # an image Pillow cannot open
 c.executemany("INSERT INTO res_partner VALUES (%s,%s,%s,%s,%s)", farmers)
 B64 = base64.b64encode(PNG)
 fs_name = "ab/" + sha1(WEBP)
@@ -105,7 +111,8 @@ att = [(101, "image_1920", "image/jpeg", sha1(JPG), None, JPG),        # raw byt
        (105, "image_1920", "image/jpeg", sha1(b"%PDF-1.4 x"), None, b"%PDF-1.4 x"),  # not an image
        (106, "image_1920", "image/jpeg", "f" * 40, "ff/gone", None),  # file not in the filestore
        (107, "image_1920", "image/jpeg", sha1(JPG), None, JPG),
-       (108, "image_1920", "image/jpeg", sha1(JPG), None, JPG)]
+       (108, "image_1920", "image/jpeg", sha1(JPG), None, JPG),
+       (110, "image_1920", "image/gif", sha1(GIF), None, GIF)]
 c.executemany("""INSERT INTO ir_attachment (res_model, res_id, res_field, mimetype, checksum, store_fname, db_datas)
                  VALUES ('res.partner', %s, %s, %s, %s, %s, %s)""", att)
 fs = Path("/filestore"); (fs / "ab").mkdir(parents=True); (fs / fs_name).write_bytes(WEBP)
@@ -119,15 +126,25 @@ ok("export reports the issues (exit 1)", code == 1)
 import csv
 man = {int(r["partner_id"]): r for r in csv.DictReader((run / "manifest.csv").open())}
 ok("exports the 3 good photos, nothing else", sorted(man) == [101, 102, 103])
+shrunk = {}
 for pid, (data, ext, ctype) in want.items():
-    f = run / man[pid]["file"]
-    ok(f"farmer {pid}: file is the exact image ({ext})", f.read_bytes() == data and f.suffix == "." + ext)
+    f = run / man[pid]["original_file"]
+    ok(f"farmer {pid}: the original is kept exactly ({ext}, {ctype})",
+       f.read_bytes() == data and f.suffix == "." + ext and man[pid]["original_content_type"] == ctype)
+    shrunk[pid] = (run / man[pid]["file"]).read_bytes()
+    im = Image.open(io.BytesIO(shrunk[pid]))
+    ok(f"farmer {pid}: Gen2 photo is a JPEG, <= 750 px, <= 100 KB, as the manifest says",
+       im.format == "JPEG" and max(im.size) <= 750 and len(shrunk[pid]) <= 100 * 1024
+       and (im.width, im.height) == (int(man[pid]["width"]), int(man[pid]["height"]))
+       and man[pid]["object_key"] == f"farmer-profile/photo/{pid}.jpg"
+       and man[pid]["original_key"] == f"farmer-profile/photo-original/{pid}.{ext}")
+ok("framing is kept (no crop): 1920x1440 -> same 4:3", abs(int(man[101]["width"]) / int(man[101]["height"]) - 4 / 3) < 0.01)
 ok("base64 photo marked decoded, filestore photo marked as such",
    man[102]["was_base64"] == "True" and man[103]["stored_in"] == "filestore" and man[101]["stored_in"] == "db")
 iss = {int(r["partner_id"]): r["issue"] for r in csv.DictReader((run / "issues.csv").open())}
-ok("damaged, non-image and missing photos are reported", iss == {104: "checksum_mismatch", 105: "not_an_image", 106: "no_data"})
+ok("damaged, non-image and missing photos are reported", iss == {104: "checksum_mismatch", 105: "not_an_image", 106: "no_data", 110: "cannot_shrink"})
 s = json.loads((run / "summary.json").read_text())["export"]
-ok("summary counts 7 farmers in scope, 3 exported", s["farmers_in_scope"] == 7 and s["exported"] == 3)
+ok("summary counts 8 farmers in scope, 3 exported", s["farmers_in_scope"] == 8 and s["exported"] == 3)
 
 # --- upload
 code, out = script("upload", "--run", str(run))
@@ -136,19 +153,22 @@ s3 = boto3.client("s3", endpoint_url=os.environ["GARAGE_ENDPOINT"], region_name=
                   aws_access_key_id=os.environ["GARAGE_ACCESS_KEY_ID"], aws_secret_access_key=os.environ["GARAGE_SECRET_ACCESS_KEY"],
                   config=Config(s3={"addressing_style": "path"}))
 for pid, (data, ext, ctype) in want.items():
-    o = s3.get_object(Bucket="documents", Key=f"farmer-profile/photo/{pid}.{ext}")
-    ok(f"farmer {pid}: Garage has it byte for byte, {ctype}", o["Body"].read() == data and o["ContentType"] == ctype)
+    o = s3.get_object(Bucket="documents", Key=f"farmer-profile/photo/{pid}.jpg")
+    ok(f"farmer {pid}: Garage has the Gen2 photo byte for byte, image/jpeg", o["Body"].read() == shrunk[pid] and o["ContentType"] == "image/jpeg")
+    o = s3.get_object(Bucket="documents", Key=f"farmer-profile/photo-original/{pid}.{ext}")
+    ok(f"farmer {pid}: Garage has the original byte for byte, {ctype}", o["Body"].read() == data and o["ContentType"] == ctype)
 keys = sorted(o["Key"] for o in s3.list_objects_v2(Bucket="documents").get("Contents", []))
-ok("nothing else in Garage", keys == ["farmer-profile/photo/101.jpg", "farmer-profile/photo/102.png", "farmer-profile/photo/103.webp"])
+ok("nothing else in Garage", keys == sorted([f"farmer-profile/photo/{p}.jpg" for p in want] +
+                                            [f"farmer-profile/photo-original/{p}.{e}" for p, (_, e, _) in want.items()]))
 code, _ = script("upload", "--run", str(run))
 s = json.loads((run / "summary.json").read_text())["upload"]
-ok("rerun uploads nothing (3 already there)", code == 0 and s["already"] == 3 and s["uploaded"] == 0)
+ok("rerun uploads nothing (6 already there)", code == 0 and s["already"] == 6 and s["uploaded"] == 0)
 code, out = script("check", "--run", str(run))
 ok("check passes", code == 0 and "Check passed" in out)
 
 # --- damage in Garage
 s3.put_object(Bucket="documents", Key="farmer-profile/photo/101.jpg", Body=b"changed")
-s3.delete_object(Bucket="documents", Key="farmer-profile/photo/102.png")
+s3.delete_object(Bucket="documents", Key="farmer-profile/photo-original/102.png")
 code, _ = script("check", "--run", str(run))
 s = json.loads((run / "summary.json").read_text())["check"]
 ok("check finds the changed and the missing one", code == 1 and s["different"] == 1 and s["missing"] == 1)
@@ -166,7 +186,7 @@ ok("final check passes", code == 0)
 code, _ = script("run", "--out", "/out2", "--ids", "102", "103", "--filestore", "/filestore")
 run2 = sorted(Path("/out2").iterdir())[-1]
 s = json.loads((run2 / "summary.json").read_text())
-ok("run --ids does export + upload of those only", code == 0 and s["export"]["exported"] == 2 and s["upload"]["already"] == 2)
+ok("run --ids does export + upload of those only", code == 0 and s["export"]["exported"] == 2 and s["upload"]["already"] == 4)
 
 print(f"\n{sum(res)}/{len(res)} checks passed")
 sys.exit(0 if all(res) else 1)

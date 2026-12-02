@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import die, log
-from .manifest import Photo, read_manifest, save_summary, write_csv
+from .manifest import Obj, Photo, prefixes, read_manifest, save_summary, write_csv
 
 STATUSES = ("uploaded", "already", "replaced", "different", "failed")
 RESULT_HEADER = ["partner_id", "object_key", "status", "detail"]
@@ -37,16 +37,16 @@ def connect(workers):
 
 
 def listing(s3, bucket):
-    """{key: (size, md5)} under the prefix: one request per 1,000 objects, not one per photo."""
-    prefix = os.environ.get("PHOTO_PREFIX", "farmer-profile/photo/")
+    """{key: (size, md5)} under both prefixes: one request per 1,000 objects, not one per photo."""
     have = {}
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
-        for o in page.get("Contents", []):
-            have[o["Key"]] = (o["Size"], o["ETag"].strip('"'))
+    for prefix in prefixes():
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+            for o in page.get("Contents", []):
+                have[o["Key"]] = (o["Size"], o["ETag"].strip('"'))
     return have
 
 
-def same(found, p: Photo):
+def same(found, p: Obj):
     return found == (p.size, p.md5)  # a single PUT's ETag is the object's MD5
 
 
@@ -61,13 +61,18 @@ class Uploader:
         self.results, self.lock = [], threading.Lock()
         self.started = time.monotonic()
 
-    def submit(self, p: Photo, data):
-        """data: the bytes, or a callable that reads them (called only if an upload is needed)."""
+    def submit(self, photo: Photo, *data):
+        """data: the Gen2 photo's bytes, then the original's. Each is the bytes, or a callable that
+        reads them (called only if an upload is needed)."""
         self.slots.acquire()
-        self.pool.submit(self._one, p, data).add_done_callback(lambda _: self.slots.release())
+        self.pool.submit(self._both, photo.objects(), data).add_done_callback(lambda _: self.slots.release())
+
+    def _both(self, objs, data):
+        for o, d in zip(objs, data):
+            self._one(o, d)
 
     def _one(self, p, data):
-        found = self.have.get(p.object_key)
+        found = self.have.get(p.key)
         if same(found, p):
             status, detail = "already", ""
         elif found and not self.overwrite:
@@ -79,7 +84,7 @@ class Uploader:
             except Exception as e:  # noqa: BLE001
                 status, detail = "failed", f"{type(e).__name__}: {e}"
         with self.lock:
-            self.results.append((p.partner_id, p.object_key, status, detail))
+            self.results.append((p.partner_id, p.key, status, detail))
             if len(self.results) % 5000 == 0:
                 log(f"uploaded {len(self.results)}")
 
@@ -88,7 +93,7 @@ class Uploader:
             raise ValueError("file changed since export")
         # Content-MD5: Garage refuses the upload if a byte changed on the way
         etag = self.s3.put_object(
-            Bucket=self.bucket, Key=p.object_key, Body=body, ContentType=p.content_type,
+            Bucket=self.bucket, Key=p.key, Body=body, ContentType=p.content_type,
             ContentMD5=base64.b64encode(bytes.fromhex(p.md5)).decode(),
             CacheControl="max-age=31536000, public",
             Metadata={"sha256": p.sha256, "odoo-partner-id": str(p.partner_id),
@@ -100,7 +105,7 @@ class Uploader:
         self.pool.shutdown(wait=True)
         write_csv(run / f"upload-{datetime.now():%Y%m%d-%H%M%S}.csv", self.results, RESULT_HEADER)
         counts = {s: sum(r[2] == s for r in self.results) for s in STATUSES}
-        save_summary(run, "upload", {"bucket": self.bucket, "photos": len(self.results), **counts,
+        save_summary(run, "upload", {"bucket": self.bucket, "objects": len(self.results), **counts,
                                      "seconds": round(time.monotonic() - self.started, 1)})
         return 1 if counts["different"] or counts["failed"] else 0
 
@@ -108,7 +113,7 @@ class Uploader:
 def upload(a, run: Path) -> int:
     up = Uploader(a, *connect(a.workers))
     for p in read_manifest(run):
-        up.submit(p, lambda f=run / p.file: f.read_bytes())
+        up.submit(p, *(lambda f=run / o.file: f.read_bytes() for o in p.objects()))
     return up.finish(run)
 
 
@@ -116,16 +121,17 @@ def check(a, run: Path) -> int:
     s3, bucket = connect(a.workers)
     have, photos = listing(s3, bucket), read_manifest(run)
     bad = []
-    for p in photos:
-        found = have.get(p.object_key)
+    objs = [o for p in photos for o in p.objects()]
+    for o in objs:
+        found = have.get(o.key)
         if not found:
-            bad.append((p.partner_id, p.object_key, "missing", ""))
-        elif not same(found, p):
-            bad.append((p.partner_id, p.object_key, "different", f"{found[0]} bytes, md5 {found[1]}"))
+            bad.append((o.partner_id, o.key, "missing", ""))
+        elif not same(found, o):
+            bad.append((o.partner_id, o.key, "different", f"{found[0]} bytes, md5 {found[1]}"))
     write_csv(run / f"check-{datetime.now():%Y%m%d-%H%M%S}.csv", bad, RESULT_HEADER)
     missing = sum(b[2] == "missing" for b in bad)
-    save_summary(run, "check", {"bucket": bucket, "photos": len(photos), "ok": len(photos) - len(bad),
+    save_summary(run, "check", {"bucket": bucket, "photos": len(photos), "objects": len(objs), "ok": len(objs) - len(bad),
                                 "missing": missing, "different": len(bad) - missing})
     if not bad:
-        log("Check passed: every exported photo is in Garage, identical.")
+        log("Check passed: every exported photo and original is in Garage, identical.")
     return 1 if bad else 0

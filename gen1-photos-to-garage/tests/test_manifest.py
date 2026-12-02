@@ -18,7 +18,11 @@ def test_gen2_farmer_id_is_the_migrations():
 
 
 def test_manifest_round_trip(tmp_path):
-    p = Photo(9, "", 172, *gen2_ids(9), "farmer-profile/photo/9.webp", "photos/farmer-profile/photo/9.webp",
-              "image/webp", 4694, "a" * 32, "b" * 64, "db", True, "2026-11-30T15:00:00")
+    p = Photo(9, "", 172, *gen2_ids(9), "farmer-profile/photo/9.jpg", "photos/farmer-profile/photo/9.jpg",
+              "image/jpeg", 4694, "a" * 32, "b" * 64, "db", True, "2026-11-30T15:00:00",
+              "farmer-profile/photo-original/9.webp", "photos/farmer-profile/photo-original/9.webp",
+              "image/webp", 9000, "c" * 32, "d" * 64, 300, 400)
     write_csv(tmp_path / "manifest.csv", [row_of(p)], HEADER)
     assert read_manifest(tmp_path) == [p]
+    photo, original = p.objects()
+    assert (photo.key, photo.md5, original.key, original.md5) == (p.object_key, "a" * 32, p.original_key, "c" * 32)

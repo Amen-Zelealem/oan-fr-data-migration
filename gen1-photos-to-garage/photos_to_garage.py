@@ -6,7 +6,8 @@
   check   a run folder's manifest against Garage
 
 Env: SOURCE_DSN, GARAGE_ENDPOINT, GARAGE_ACCESS_KEY_ID, GARAGE_SECRET_ACCESS_KEY,
-     GARAGE_REGION (us-east-1), GARAGE_BUCKET (documents), PHOTO_PREFIX (farmer-profile/photo/)
+     GARAGE_REGION (us-east-1), GARAGE_BUCKET (documents), PHOTO_PREFIX (farmer-profile/photo/),
+     ORIGINAL_PREFIX (farmer-profile/photo-original/)
 Exit: 0 clean, 1 issues, 2 setup error. See README.md.
 """
 import argparse

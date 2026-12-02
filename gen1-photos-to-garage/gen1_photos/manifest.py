@@ -1,6 +1,7 @@
 """The run folder's files: manifest.csv, the result CSVs, summary.json."""
 import csv
 import json
+import os
 import uuid
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
@@ -27,6 +28,41 @@ class Photo:
     stored_in: str  # db | filestore
     was_base64: bool
     odoo_write_date: str
+    # The Gen1 original, kept in the archive (object_key .. sha256 above are the Gen2 photo)
+    original_key: str
+    original_file: str
+    original_content_type: str
+    original_size: int
+    original_md5: str
+    original_sha256: str
+    width: int  # of the Gen2 photo
+    height: int
+
+    def objects(self):
+        """The two objects Garage gets for this farmer: the Gen2 photo, then the original."""
+        return [Obj(self.partner_id, self.attachment_id, self.object_key, self.file, self.content_type,
+                    self.size, self.md5, self.sha256),
+                Obj(self.partner_id, self.attachment_id, self.original_key, self.original_file,
+                    self.original_content_type, self.original_size, self.original_md5, self.original_sha256)]
+
+
+@dataclass(frozen=True)
+class Obj:
+    """One object in Garage."""
+    partner_id: int
+    attachment_id: int
+    key: str
+    file: str
+    content_type: str
+    size: int
+    md5: str
+    sha256: str
+
+
+def prefixes():
+    """(Gen2 photo prefix, original photo prefix)."""
+    return (os.environ.get("PHOTO_PREFIX", "farmer-profile/photo/"),
+            os.environ.get("ORIGINAL_PREFIX", "farmer-profile/photo-original/"))
 
 
 HEADER = [f.name for f in fields(Photo)]
