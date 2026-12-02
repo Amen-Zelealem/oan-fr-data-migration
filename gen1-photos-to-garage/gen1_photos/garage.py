@@ -96,7 +96,6 @@ class Uploader:
         etag = self.s3.put_object(
             Bucket=self.bucket, Key=p.key, Body=body, ContentType=p.content_type,
             ContentMD5=base64.b64encode(bytes.fromhex(p.md5)).decode(),
-            CacheControl="max-age=31536000, public",
             Metadata={"sha256": p.sha256, "odoo-partner-id": str(p.partner_id),
                       "odoo-attachment-id": str(p.attachment_id)})["ETag"].strip('"')
         if etag != p.md5:

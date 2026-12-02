@@ -158,7 +158,8 @@ s3 = boto3.client("s3", endpoint_url=os.environ["GARAGE_ENDPOINT"], region_name=
                   config=Config(s3={"addressing_style": "path"}))
 for pid, (data, ext, ctype) in want.items():
     o = s3.get_object(Bucket="documents", Key=f"farmer-profile/photo/{pid}.jpg")
-    ok(f"farmer {pid}: Garage has the Gen2 photo byte for byte, image/jpeg", o["Body"].read() == shrunk[pid] and o["ContentType"] == "image/jpeg")
+    ok(f"farmer {pid}: Garage has the Gen2 photo byte for byte, image/jpeg, with no public caching",
+       o["Body"].read() == shrunk[pid] and o["ContentType"] == "image/jpeg" and "CacheControl" not in o)
     o = s3.get_object(Bucket="documents", Key=f"farmer-profile/photo-original/{pid}.{ext}")
     ok(f"farmer {pid}: Garage has the original byte for byte, {ctype}", o["Body"].read() == data and o["ContentType"] == ctype)
 keys = sorted(o["Key"] for o in s3.list_objects_v2(Bucket="documents").get("Contents", []))
