@@ -51,9 +51,18 @@ def test_big_photo_is_shrunk_to_gen2_limits_without_cropping():
     assert abs(w / h - 4 / 3) < 0.01
 
 
-def test_small_jpeg_is_left_alone():
-    small = _image("JPEG", 300, 400, noise=False)
-    assert shrink(small) == (small, 300, 400)
+def test_small_jpeg_keeps_its_size_and_loses_its_metadata():
+    """Even a JPEG that already fits is encoded again: no GPS or camera data goes to Gen2 (and DCI)."""
+    im = Image.new("RGB", (300, 400), "gray")
+    exif = Image.Exif()
+    exif[0x010F] = "PhoneMaker"
+    exif[0x8825] = {1: "N", 2: (9.0, 1.0, 30.0), 3: "E", 4: (38.0, 45.0, 0.0)}  # GPS
+    out = io.BytesIO()
+    im.save(out, "JPEG", exif=exif)
+    data, w, h = shrink(out.getvalue())
+    got = Image.open(io.BytesIO(data))
+    assert (w, h) == got.size == (300, 400) and len(data) <= MAX_BYTES
+    assert not got.getexif().get_ifd(0x8825) and 0x010F not in got.getexif()
 
 
 def test_png_with_transparency_becomes_jpeg():

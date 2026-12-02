@@ -65,8 +65,10 @@ The Gen2 photo is made by scaling the original down in one go (no crop,
 so a face that is not centred is not cut off; Gen2's own widget crops to 4:5).
 It goes through these steps: apply the EXIF rotation, flatten any transparency
 onto white, scale to 750 px at most, save as JPEG at quality 82, and lower the
-quality (then the size) until it is at most 100 KB. A JPEG that already fits is
-used as it is. An image Pillow cannot open (SVG, HEIC, a damaged file) is listed
+quality (then the size) until it is at most 100 KB. Every Gen2 photo is encoded
+again, even a JPEG that already fits, so it carries no EXIF or XMP data (GPS
+position, camera, dates): the Gen2 photo is sent to other systems through DCI.
+The original keeps its metadata, in the archive. An image Pillow cannot open (SVG, HEIC, a damaged file) is listed
 in `issues.csv` as `cannot_shrink`, and neither file is uploaded for that farmer.
 
 Older photos (replaced before the migration) are only in Gen1's change log. They

@@ -52,7 +52,8 @@ def shrink(data: bytes):
     """The photo as Gen2 wants it: (JPEG bytes, width, height), or None if Pillow cannot open it.
 
     Same framing as the original (no crop), longest side at most 750 px, at most 100 KB.
-    A JPEG that already fits is returned as it is."""
+    Always encoded again, as Gen2's widget does, so no EXIF or XMP (GPS, camera, dates) goes with it:
+    the Gen2 photo is sent to other systems through DCI. The original keeps them, in the archive."""
     from PIL import Image, ImageOps
 
     try:
@@ -60,9 +61,7 @@ def shrink(data: bytes):
         img.load()
     except Exception:  # noqa: BLE001  (unreadable, unsupported format, decompression bomb ...)
         return None
-    if (img.format == "JPEG" and max(img.size) <= MAX_SIDE and len(data) <= MAX_BYTES
-            and img.getexif().get(274, 1) == 1):  # 274 = EXIF orientation
-        return data, *img.size
+    icc = img.info.get("icc_profile")  # the colours, not personal data: kept
     img = ImageOps.exif_transpose(img)
     if img.mode in ("RGBA", "LA", "P"):  # JPEG has no transparency: flatten onto white
         img = img.convert("RGBA")
@@ -76,7 +75,7 @@ def shrink(data: bytes):
     while True:
         for q in QUALITIES:
             out = io.BytesIO()
-            img.save(out, "JPEG", quality=q, optimize=True)
+            img.save(out, "JPEG", quality=q, optimize=True, **({"icc_profile": icc} if icc else {}))
             if out.tell() <= MAX_BYTES:
                 return out.getvalue(), *img.size
         img = img.resize((max(1, int(img.width * 0.85)), max(1, int(img.height * 0.85))), Image.LANCZOS)
