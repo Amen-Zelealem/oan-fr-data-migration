@@ -802,6 +802,12 @@ These have Gen2 registers or columns:
 They show as "Not migrated yet" in the report, with how many records hold
 data.
 
+The farmer's photo is binary in farmer profile's database. Before the
+registry can link it, `gen1-photos-to-garage/` writes each photo back out as
+an image file and uploads it to Garage (see its README). The documents and
+land certificates are already files, in MinIO; `minio-to-garage/` copies
+them.
+
 ## Run it locally
 
 You need:
