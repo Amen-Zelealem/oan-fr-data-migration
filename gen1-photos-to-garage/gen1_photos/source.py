@@ -44,7 +44,8 @@ def problem(raw, where, checksum, mimetype):
 
 
 def export(a, run: Path, on_photo=None) -> int:
-    """Streams the photos into files; on_photo(photo, gen2 bytes, original bytes) gets each one as it is written."""
+    """Streams the photos into files; on_photo(photo, gen2 bytes or None, original bytes) gets each one as it is written.
+    exported counts the archived originals; gen2_photos those that also have a Gen2 photo."""
     import psycopg2
 
     dsn = os.environ.get("SOURCE_DSN") or die("SOURCE_DSN is not set")
@@ -66,7 +67,7 @@ def export(a, run: Path, on_photo=None) -> int:
         farmers = cur.fetchone()[0]
 
     started, n, size, issues = time.monotonic(), 0, 0, []
-    counts = {"db": 0, "filestore": 0, "base64": 0}
+    counts = {"db": 0, "filestore": 0, "base64": 0, "gen2": 0}
     made = set()
     with open(run / "manifest.csv", "w", newline="", encoding="utf-8") as mf, \
             conn.cursor(name="gen1_photos") as cur:  # server-side cursor: streams, never all in memory
@@ -86,36 +87,42 @@ def export(a, run: Path, on_photo=None) -> int:
 
             original, ext, ctype, was_b64 = image
             small = shrink(original)
-            if not small:
+            if not small:  # the original is still archived; the farmer gets no Gen2 photo
                 issues.append((pid, farmer_id or "", att_id, "cannot_shrink",
-                               f"{ctype} cannot be opened as a raster image (Pillow)"))
-                continue
-            data, width, height = small
-            key, original_key = object_key(prefix, pid, "jpg"), object_key(original_prefix, pid, ext)
+                                f"{ctype} cannot be opened as a raster image (Pillow): original archived, no Gen2 photo"))
+            data, width, height = small or (None, 0, 0)
+            key = object_key(prefix, pid, "jpg") if data else ""
+            original_key = object_key(original_prefix, pid, ext)
             for k, content in ((key, data), (original_key, original)):
+                if not k:
+                    continue
                 path = run / "photos" / k
                 if path.parent not in made:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     made.add(path.parent)
                 path.write_bytes(content)
-            photo = Photo(pid, farmer_id or "", att_id, *gen2_ids(pid), key, f"photos/{key}", "image/jpeg", len(data),
-                          hashlib.md5(data).hexdigest(), hashlib.sha256(data).hexdigest(), where, was_b64,
-                          write_date.isoformat() if write_date else "",
+            photo = Photo(pid, farmer_id or "", att_id, *gen2_ids(pid), key, f"photos/{key}" if key else "",
+                          "image/jpeg" if key else "", len(data) if key else 0,
+                          hashlib.md5(data).hexdigest() if key else "", hashlib.sha256(data).hexdigest() if key else "",
+                          where, was_b64, write_date.isoformat() if write_date else "",
                           original_key, f"photos/{original_key}", ctype, len(original),
                           hashlib.md5(original).hexdigest(), hashlib.sha256(original).hexdigest(), width, height)
             manifest.writerow(row_of(photo))
             if on_photo:
                 on_photo(photo, data, original)
-            n, size = n + 1, size + len(data) + len(original)
+            n, size = n + 1, size + (len(data) if key else 0) + len(original)
             counts[where] += 1
             counts["base64"] += was_b64
+            counts["gen2"] += bool(key)
             if n % 5000 == 0:
                 log(f"exported {n}")
     conn.close()
 
     write_csv(run / "issues.csv", issues, ["partner_id", "farmer_id", "attachment_id", "issue", "detail"])
     save_summary(run, "export", {
-        "farmers_in_scope": farmers, "with_photo_row": n + len(issues), "exported": n, "bytes": size,
+        # a cannot_shrink farmer is both exported (its original) and in issues
+        "farmers_in_scope": farmers, "with_photo_row": counts["gen2"] + len(issues), "exported": n,
+        "gen2_photos": counts["gen2"], "bytes": size,
         "from_db": counts["db"], "from_filestore": counts["filestore"], "decoded_from_base64": counts["base64"],
         "issues": len(issues), "seconds": round(time.monotonic() - started, 1)})
     return 1 if issues else 0

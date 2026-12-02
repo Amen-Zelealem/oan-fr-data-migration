@@ -35,11 +35,15 @@ class Photo:
     original_size: int
     original_md5: str
     original_sha256: str
-    width: int  # of the Gen2 photo
+    width: int  # of the Gen2 photo (0 when there is none)
     height: int
 
     def objects(self):
-        """The two objects Garage gets for this farmer: the Gen2 photo, then the original."""
+        """The objects Garage gets for this farmer: the Gen2 photo (when there is one), then the original."""
+        return [o for o in self.all_objects() if o.key]
+
+    def all_objects(self):
+        """Both objects, in that order; the Gen2 photo's key is empty when it could not be made."""
         return [Obj(self.partner_id, self.attachment_id, self.object_key, self.file, self.content_type,
                     self.size, self.md5, self.sha256),
                 Obj(self.partner_id, self.attachment_id, self.original_key, self.original_file,

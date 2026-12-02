@@ -63,12 +63,13 @@ class Uploader:
 
     def submit(self, photo: Photo, *data):
         """data: the Gen2 photo's bytes, then the original's. Each is the bytes, or a callable that
-        reads them (called only if an upload is needed)."""
+        reads them (called only if an upload is needed). An object with no key (no Gen2 photo) is left out."""
+        pairs = [(o, d) for o, d in zip(photo.all_objects(), data) if o.key]
         self.slots.acquire()
-        self.pool.submit(self._both, photo.objects(), data).add_done_callback(lambda _: self.slots.release())
+        self.pool.submit(self._all, pairs).add_done_callback(lambda _: self.slots.release())
 
-    def _both(self, objs, data):
-        for o, d in zip(objs, data):
+    def _all(self, pairs):
+        for o, d in pairs:
             self._one(o, d)
 
     def _one(self, p, data):
@@ -113,7 +114,7 @@ class Uploader:
 def upload(a, run: Path) -> int:
     up = Uploader(a, *connect(a.workers))
     for p in read_manifest(run):
-        up.submit(p, *(lambda f=run / o.file: f.read_bytes() for o in p.objects()))
+        up.submit(p, *(lambda f=run / o.file: f.read_bytes() for o in p.all_objects()))
     return up.finish(run)
 
 

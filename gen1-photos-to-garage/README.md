@@ -69,7 +69,9 @@ quality (then the size) until it is at most 100 KB. Every Gen2 photo is encoded
 again, even a JPEG that already fits, so it carries no EXIF or XMP data (GPS
 position, camera, dates): the Gen2 photo is sent to other systems through DCI.
 The original keeps its metadata, in the archive. An image Pillow cannot open (SVG, HEIC, a damaged file) is listed
-in `issues.csv` as `cannot_shrink`, and neither file is uploaded for that farmer.
+in `issues.csv` as `cannot_shrink`. Its original is still archived, so nothing is
+lost, but the farmer gets no Gen2 photo: its manifest row has an empty
+`object_key`, and the linking step leaves `record_image_document_id` empty.
 
 Older photos (replaced before the migration) are only in Gen1's change log. They
 belong to the history archive, not here.
@@ -124,7 +126,7 @@ Each `export` or `run` creates `out/photos-<date-time>/` (`--out` or
 |---|---|
 | `photos/<object key>` | the image files, exactly as uploaded: the Gen2 photo and the original |
 | `manifest.csv` | one row per photo: Odoo partner id, `farmer_id`, attachment id, `gen2_farmer_id`, `document_id`, the Gen2 photo's object key, content type, size, MD5, SHA-256, where it was stored, whether it was base64, the same for the original (`original_*`), and the Gen2 photo's width and height. `check` covers both files |
-| `issues.csv` | the photos not exported, and why |
+| `issues.csv` | the photos not exported, and why; and `cannot_shrink`: the original archived, with no Gen2 photo |
 | `upload-<date-time>.csv`, `check-<date-time>.csv` | the result of each upload and check |
 | `summary.json` | the counts of each step |
 

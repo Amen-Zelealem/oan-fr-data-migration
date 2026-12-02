@@ -125,7 +125,10 @@ run = sorted(Path("/out").iterdir())[-1]
 ok("export reports the issues (exit 1)", code == 1)
 import csv
 man = {int(r["partner_id"]): r for r in csv.DictReader((run / "manifest.csv").open())}
-ok("exports the 3 good photos, nothing else", sorted(man) == [101, 102, 103])
+ok("exports the 3 good photos, and the original of the one that cannot be shrunk", sorted(man) == [101, 102, 103, 110])
+ok("farmer 110: the original is archived byte for byte, with no Gen2 photo",
+   (run / man[110]["original_file"]).read_bytes() == GIF and man[110]["original_key"] == "farmer-profile/photo-original/110.gif"
+   and man[110]["object_key"] == "" and man[110]["file"] == "" and man[110]["size"] == "0")
 shrunk = {}
 for pid, (data, ext, ctype) in want.items():
     f = run / man[pid]["original_file"]
@@ -144,7 +147,8 @@ ok("base64 photo marked decoded, filestore photo marked as such",
 iss = {int(r["partner_id"]): r["issue"] for r in csv.DictReader((run / "issues.csv").open())}
 ok("damaged, non-image and missing photos are reported", iss == {104: "checksum_mismatch", 105: "not_an_image", 106: "no_data", 110: "cannot_shrink"})
 s = json.loads((run / "summary.json").read_text())["export"]
-ok("summary counts 8 farmers in scope, 3 exported", s["farmers_in_scope"] == 8 and s["exported"] == 3)
+ok("summary counts 8 farmers in scope, 4 originals exported, 3 Gen2 photos",
+   s["farmers_in_scope"] == 8 and s["exported"] == 4 and s["gen2_photos"] == 3 and s["with_photo_row"] == 7)
 
 # --- upload
 code, out = script("upload", "--run", str(run))
@@ -158,11 +162,14 @@ for pid, (data, ext, ctype) in want.items():
     o = s3.get_object(Bucket="documents", Key=f"farmer-profile/photo-original/{pid}.{ext}")
     ok(f"farmer {pid}: Garage has the original byte for byte, {ctype}", o["Body"].read() == data and o["ContentType"] == ctype)
 keys = sorted(o["Key"] for o in s3.list_objects_v2(Bucket="documents").get("Contents", []))
+o = s3.get_object(Bucket="documents", Key="farmer-profile/photo-original/110.gif")
+ok("farmer 110: Garage has the original, and no Gen2 photo", o["Body"].read() == GIF)
 ok("nothing else in Garage", keys == sorted([f"farmer-profile/photo/{p}.jpg" for p in want] +
-                                            [f"farmer-profile/photo-original/{p}.{e}" for p, (_, e, _) in want.items()]))
+                                            [f"farmer-profile/photo-original/{p}.{e}" for p, (_, e, _) in want.items()] +
+                                            ["farmer-profile/photo-original/110.gif"]))
 code, _ = script("upload", "--run", str(run))
 s = json.loads((run / "summary.json").read_text())["upload"]
-ok("rerun uploads nothing (6 already there)", code == 0 and s["already"] == 6 and s["uploaded"] == 0)
+ok("rerun uploads nothing (7 already there)", code == 0 and s["already"] == 7 and s["uploaded"] == 0)
 code, out = script("check", "--run", str(run))
 ok("check passes", code == 0 and "Check passed" in out)
 

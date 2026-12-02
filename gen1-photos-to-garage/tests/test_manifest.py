@@ -26,3 +26,14 @@ def test_manifest_round_trip(tmp_path):
     assert read_manifest(tmp_path) == [p]
     photo, original = p.objects()
     assert (photo.key, photo.md5, original.key, original.md5) == (p.object_key, "a" * 32, p.original_key, "c" * 32)
+
+
+def test_a_photo_with_no_gen2_photo_has_only_its_original(tmp_path):
+    """cannot_shrink: the original is archived, the Gen2 photo's fields are empty."""
+    p = Photo(10, "", 173, *gen2_ids(10), "", "", "", 0, "", "", "db", False, "",
+              "farmer-profile/photo-original/10.heic", "photos/farmer-profile/photo-original/10.heic",
+              "image/heic", 9000, "c" * 32, "d" * 64, 0, 0)
+    write_csv(tmp_path / "manifest.csv", [row_of(p)], HEADER)
+    assert read_manifest(tmp_path) == [p]
+    assert [o.key for o in p.objects()] == [p.original_key]
+    assert [o.key for o in p.all_objects()] == ["", p.original_key]
