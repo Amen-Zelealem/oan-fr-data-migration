@@ -419,7 +419,8 @@ class Transformer:
             row.update({
                 "land_id": l["land_id"], "land_size": size, "unit": "HECTARE", "area_in_hectare": hectares(size, "HECTARE"),
                 "land_ownership_type": self.code("land", l["id"], "ownership_type", l["ownership_type"], C.LAND_OWNERSHIP),
-                "certificate_provided": l["certficate_provided"],
+                # As Gen2 sets it on every save: whether the land has a certificate file
+                "certificate_provided": bool(l["has_certificate"]),
                 "year_of_acquisition": year.year if isinstance(year, date) else None,
                 "current_land_use": self.code("land", l["id"], "current_land_use", l["current_land_use"], C.CURRENT_LAND_USE),
                 "means_of_acquisition": self.code("land", l["id"], "means_of_acquisition",
@@ -428,6 +429,9 @@ class Transformer:
                 "remark": l["remark"],
                 "land_kebele": self.geo.pcode("kebele", l["kebele_code"]),
             })
+            if l["certficate_provided"] and not l["has_certificate"]:
+                self.issue("check", "land", l["id"], "certficate_provided", True,
+                           "Gen1 ticked certificate provided but has no certificate file: false in Gen2, as Gen2 sets it")
             if l["kebele_code"] and not row["land_kebele"]:
                 self.issue("dropped", "land", l["id"], "land_kebele", l["kebele_code"], "no P-code in Master Data for this kebele: left empty")
             row.update(self.shape(l))

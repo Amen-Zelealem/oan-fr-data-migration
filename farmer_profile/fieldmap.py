@@ -242,7 +242,7 @@ g2p.land.information | partner_id | M | Land.link_internal_record_id |
 g2p.land.information | land_id | M | Land.land_id |
 g2p.land.information | ownership_type | M | Land.land_ownership_type | LAND_OWNERSHIP_TYPE
 g2p.land.information | total_land_area | M | Land.land_size, Land.area_in_hectare | unit HECTARE
-g2p.land.information | certficate_provided | M | Land.certificate_provided |
+g2p.land.information | certficate_provided | R | Land.certificate_provided | whether the land has a certificate file (land_certificate), as Gen2 sets it
 g2p.land.information | year_of_acquisition | M | Land.year_of_acquisition | the year
 g2p.land.information | polygon_data | M | Land.shape_coordinates_json, Land.shape_type | GeoJSON Polygon, [lon, lat], closed
 g2p.land.information | current_land_use | M | Land.current_land_use | CURRENT_LAND_USE

@@ -4,7 +4,7 @@ CREATE TABLE ir_model_fields (id serial PRIMARY KEY, model text, name text, ttyp
   relation_field text, relation_table text, column1 text, field_description jsonb);
 CREATE TABLE ir_model_data (id serial PRIMARY KEY, module text, model text, res_id integer);
 CREATE TABLE ir_model_fields_selection (id serial PRIMARY KEY, field_id integer, value varchar, name jsonb);
-CREATE TABLE res_users (id integer PRIMARY KEY, login varchar);
+CREATE TABLE res_users (id integer PRIMARY KEY, login varchar, share boolean);
 -- Odoo's field tracking: a message on the record, one tracking value per field changed
 CREATE TABLE mail_message (id serial PRIMARY KEY, model varchar, res_id integer, date timestamp);
 CREATE TABLE mail_tracking_value (id serial PRIMARY KEY, mail_message_id integer, field_id integer,
@@ -46,7 +46,7 @@ CREATE TABLE g2p_phone_number (id integer PRIMARY KEY, partner_id integer, phone
   disabled timestamp, create_uid integer, create_date timestamp DEFAULT '2025-01-01',
   write_date timestamp DEFAULT '2025-01-01');
 CREATE TABLE g2p_land_information (id integer PRIMARY KEY, partner_id integer, land_id varchar, ownership_type varchar,
-  total_land_area numeric, certficate_provided boolean, year_of_acquisition date, polygon_data text,
+  total_land_area numeric, certficate_provided boolean, land_certificate integer, year_of_acquisition date, polygon_data text,
   current_land_use text, soil_fertility text, means_of_acquisition text, remark varchar, land_kebele integer,
   create_uid integer, create_date timestamp DEFAULT '2025-01-01', write_date timestamp DEFAULT '2025-01-01');
 CREATE TABLE g2p_crop (id integer PRIMARY KEY, name varchar);
@@ -61,7 +61,6 @@ CREATE INDEX ON g2p_group_membership (individual);
 CREATE INDEX ON g2p_group_membership ("group");
 CREATE INDEX ON g2p_phone_number (partner_id);
 CREATE INDEX ON g2p_land_information (partner_id);
-CREATE TABLE res_users (id integer PRIMARY KEY, login varchar, share boolean);
 CREATE TABLE res_partner_change_request (id integer PRIMARY KEY, partner_id integer, name varchar, state varchar,
   request_source varchar, requested_by integer, validator integer, new_values jsonb, update_message text,
   replace_related_records boolean, validated_on timestamp, create_date timestamp);
