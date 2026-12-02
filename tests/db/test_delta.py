@@ -15,6 +15,7 @@ CHANGES = {
         w.source("INSERT INTO g2p_phone_number (id, partner_id, phone_no, phone_type) VALUES (9999, 10, '0922000001', 'primary')")),
     "another land": lambda w: w.source("INSERT INTO g2p_land_information (id, partner_id, total_land_area) VALUES (9999, 10, 2)"),
     "a land deleted": lambda w: w.source("DELETE FROM g2p_land_information WHERE id = 101"),
+    "a certificate file added": lambda w: w.source("UPDATE g2p_land_information SET land_certificate = 7 WHERE id = 101"),
     "a phone disabled": lambda w: w.source("UPDATE g2p_phone_number SET disabled = now() WHERE partner_id = 10"),
     "another name": lambda w: w.source("UPDATE res_partner SET given_name = 'X' WHERE id = 10"),
     "a farmer archived": lambda w: w.source("UPDATE res_partner SET active = false WHERE id = 10"),
@@ -74,6 +75,25 @@ def test_what_changed_is_recorded_value_by_value(world):
     assert ("UPDATED", "farmer", 10, "first_name", "Abebe10", "X") in rows
     assert world.progress()["solo-10"] == "LOADED"
     assert world.one("SELECT first_name FROM g2p_register_farmers WHERE first_name = 'X'") == "X"
+
+
+def test_certificate_provided_follows_the_file_and_a_rerun_keeps_it(world):
+    """Gen2's rule (a land with a certificate file), not Gen1's tick box: a rerun writes the same, so nothing changes."""
+    world.farmers(60)
+    world.household(9001, 1, 2, 3)
+    world.source("UPDATE g2p_land_information SET land_certificate = 7, certficate_provided = false WHERE id = 101")
+    world.source("UPDATE g2p_land_information SET certficate_provided = true WHERE id = 102")
+    code, out = world.migrate()
+    assert code == 0, out[-3000:]
+    got = dict(world.rows("SELECT m.odoo_id, l.certificate_provided FROM g2p_register_lands l JOIN migration.migrated_record m "
+                          "ON m.gen2_id = l.internal_record_id AND m.kind = 'land' WHERE m.odoo_id IN (101, 102)"))
+    assert got == {101: True, 102: False}
+    assert world.one("SELECT count(*) FROM migration.issue WHERE entity = 'land' AND odoo_id = '102' "
+                     "AND field = 'certficate_provided'") == 1
+    world.source("UPDATE res_partner SET given_name = 'X' WHERE id = 10")  # the household is rewritten
+    code, out = world.migrate()
+    assert code == 0, out[-3000:]
+    assert world.one("SELECT count(*) FROM migration.change WHERE field = 'certificate_provided'") == 0
 
 
 def test_what_the_registry_fills_is_kept(world):

@@ -77,11 +77,23 @@ def test_phones_one_primary_no_duplicates_no_disabled(transformer):
 
 def land(id_, partner, **kw):
     row = dict(id=id_, partner_id=partner, land_id=f"L{id_}", ownership_type="owner", total_land_area=1.5,
-               certficate_provided=None, year_of_acquisition=None, polygon_data=None, current_land_use=None,
+               certficate_provided=None, has_certificate=False, year_of_acquisition=None, polygon_data=None, current_land_use=None,
                soil_fertility=None, means_of_acquisition=None, remark=None, kebele_code=None, creator=None,
                create_date=datetime(2025, 1, 1), write_date=datetime(2025, 1, 1))
     row.update(kw)
     return row
+
+
+def test_certificate_provided_is_whether_the_land_has_a_file(transformer):
+    """As Gen2 sets it on every save, not Gen1's tick box: a land ticked without a file is reported."""
+    out = transformer(data([farmer(1)], lands=[
+        land(1, 1, certficate_provided=False, has_certificate=True),
+        land(2, 1, certficate_provided=True, has_certificate=False),
+        land(3, 1, certficate_provided=True, has_certificate=True),
+        land(4, 1, certficate_provided=None, has_certificate=False)]))
+    assert [l["certificate_provided"] for l in out.lands] == [True, False, True, False]
+    assert [(i.severity, i.entity, i.odoo_id) for i in out.issues if i.field == "certficate_provided"] == \
+        [("check", "land", 2)]
 
 
 def test_land_codes_and_shape(transformer):

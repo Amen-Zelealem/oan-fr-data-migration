@@ -127,6 +127,7 @@ def read(conn, farmer_ids: list[int]) -> dict:
              WHERE n.partner_id = ANY(%s) ORDER BY n.partner_id, n.id""", (everyone,))
         lands = _rows(cur, """
             SELECT l.id, l.partner_id, l.land_id, l.ownership_type, l.total_land_area, l.certficate_provided,
+                   l.land_certificate IS NOT NULL AS has_certificate,
                    l.year_of_acquisition, l.polygon_data, l.current_land_use, l.soil_fertility,
                    l.means_of_acquisition, l.remark, l.create_date, l.write_date, k.code AS kebele_code,
                    u.login AS creator

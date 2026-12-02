@@ -46,7 +46,7 @@ CREATE TABLE g2p_phone_number (id integer PRIMARY KEY, partner_id integer, phone
   disabled timestamp, create_uid integer, create_date timestamp DEFAULT '2025-01-01',
   write_date timestamp DEFAULT '2025-01-01');
 CREATE TABLE g2p_land_information (id integer PRIMARY KEY, partner_id integer, land_id varchar, ownership_type varchar,
-  total_land_area numeric, certficate_provided boolean, year_of_acquisition date, polygon_data text,
+  total_land_area numeric, certficate_provided boolean, land_certificate integer, year_of_acquisition date, polygon_data text,
   current_land_use text, soil_fertility text, means_of_acquisition text, remark varchar, land_kebele integer,
   create_uid integer, create_date timestamp DEFAULT '2025-01-01', write_date timestamp DEFAULT '2025-01-01');
 CREATE TABLE g2p_crop (id integer PRIMARY KEY, name varchar);

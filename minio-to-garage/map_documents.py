@@ -341,7 +341,7 @@ def build_map(src, dst, minio, garage):
         else:
             row["status"] = LINKED
         if entity == "land" and row["status"] == LINKED and provided is False:
-            row["note"] = "Gen1 had certficate_provided = false: set to true, as Gen2 does for a land with a file"
+            row["note"] = "Gen1 had certficate_provided = false: true, as the database migration and Gen2 set it for a land with a file"
         out.append(row)
 
     assign_slots(out, have, used)
