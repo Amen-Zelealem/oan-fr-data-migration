@@ -236,7 +236,7 @@ Statuses in `migration.photo_map` and in the run's `link-<date-time>.csv`:
 | `linked` | The farmer's `record_image_document_id` is this photo | Yes |
 | `no_gen2_photo` | `cannot_shrink`: only the original is archived, the farmer has no photo | No, by decision |
 | `not_exported` | The export could not read the photo (`issues.csv`): nothing in Garage | No, by decision |
-| `kept_gen2` | The Gen2 farmer already has another photo, set in Gen2: kept | No, by decision |
+| `kept_gen2` | The Gen2 farmer already has another photo, set in Gen2: kept, whatever state the migrated photo is in | No, by decision |
 | `not_migrated` | The farmer is not in `migration.migrated_record` or `g2p_register_farmers` | No: migrate it, then `link` again |
 | `id_mismatch` | `migrated_record` gives another Gen2 id than the manifest | No: to look into |
 | `missing` | The Gen2 photo is not in Garage | No: `upload`, then `link` again |

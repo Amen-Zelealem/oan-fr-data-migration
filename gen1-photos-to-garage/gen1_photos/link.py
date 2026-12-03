@@ -140,6 +140,9 @@ def decide(row, garage, migrated, farmers, docs, by_key):
         return status("not_migrated", "the farmer is in migration.migrated_record, not in g2p_register_farmers")
     fr, photo = farmers[farmer]
     row["functional_record_id"] = fr
+    # Before the Garage and document checks: a photo set in Gen2 is kept whatever state this one is in
+    if photo and photo != doc:
+        return status("kept_gen2", f"the Gen2 farmer's photo is document {photo}: kept, not replaced")
     found = garage.get(key)
     if found is None:
         return status("missing")
@@ -149,8 +152,6 @@ def decide(row, garage, migrated, farmers, docs, by_key):
         return status("doc_differs", f"Gen2 document {doc} points at {docs[doc][1]}/{docs[doc][0]}")
     if by_key.get(key, doc) != doc:
         return status("key_taken", f"Gen2 document {by_key[key]} already uses {key}")
-    if photo and photo != doc:
-        return status("kept_gen2", f"the Gen2 farmer's photo is document {photo}: kept, not replaced")
     row.update(status=LINKED, note=None)
     return doc not in docs, photo != doc
 

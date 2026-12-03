@@ -74,6 +74,16 @@ def test_a_photo_set_in_gen2_is_kept():
     assert row["status"] == "kept_gen2" and action == (False, False) and "gen2-photo" in row["note"]
 
 
+def test_a_photo_set_in_gen2_is_kept_whatever_state_ours_is_in():
+    """Nothing to resolve for a farmer whose Gen2 photo is kept: ours is never linked."""
+    p = photo()
+    gen2_photo = {p.gen2_farmer_id: ("FR-0000000009", "gen2-photo")}
+    assert run(farmers=gen2_photo, garage={})[0]["status"] == "kept_gen2"
+    assert run(farmers=gen2_photo, garage={KEY: (1, "a" * 32)})[0]["status"] == "kept_gen2"
+    assert run(farmers=gen2_photo, by_key={KEY: "other"})[0]["status"] == "kept_gen2"
+    assert run(farmers=gen2_photo, docs={p.document_id: ("elsewhere.jpg", "documents")})[0]["status"] == "kept_gen2"
+
+
 def test_a_key_or_id_used_by_another_document_is_not_linked():
     p = photo()
     assert run(by_key={KEY: "other"})[0]["status"] == "key_taken"
