@@ -268,7 +268,7 @@ SELECT partner_id, farmer_id, functional_record_id, gen2_document_id, garage_key
 
 ```sh
 python -m pytest gen1-photos-to-garage/tests   # unit tests
-./gen1-photos-to-garage/tests/test_local.sh     # end to end, Docker: 45 checks
+./gen1-photos-to-garage/tests/test_local.sh     # end to end, Docker: 50 checks
 ```
 
 `test_local.sh` uses `postgres:16`, `dxflrs/garage:v2.1.0` and

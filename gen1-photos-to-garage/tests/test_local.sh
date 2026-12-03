@@ -201,13 +201,14 @@ run2 = sorted(Path("/out2").iterdir())[-1]
 s = json.loads((run2 / "summary.json").read_text())
 ok("run --ids does export + upload of those only", code == 0 and s["export"]["exported"] == 2 and s["upload"]["already"] == 4)
 
-# --- link: Gen2 (the tables and columns link uses, as the registry defines them)
+# --- link: Gen2 (the tables and columns link uses, as the registry defines them: g2p_registry_documents has
+# no unique key on document_store_id, so link's own key_taken check is what keeps two documents off one key)
 g2 = psycopg2.connect("host=fpphoto-db dbname=gen2 user=odoo password=odoo"); g2.autocommit = True
 q = g2.cursor()
 def val(sql, *args):
     q.execute(sql, args); r = q.fetchone(); return r[0] if r else None
-q.execute("""CREATE TABLE g2p_registry_documents (document_id varchar PRIMARY KEY, document_store_id varchar NOT NULL UNIQUE,
-               bucket varchar NOT NULL, source_filename varchar NOT NULL, created_by varchar NOT NULL, created_at timestamp NOT NULL);
+q.execute("""CREATE TABLE g2p_registry_documents (document_id varchar PRIMARY KEY, document_store_id varchar NOT NULL,
+               bucket varchar(12) NOT NULL, source_filename varchar NOT NULL, created_by varchar NOT NULL, created_at timestamp NOT NULL);
              CREATE TABLE g2p_register_farmers (internal_record_id varchar PRIMARY KEY, functional_record_id varchar,
                record_image_document_id varchar);
              CREATE SCHEMA migration;
@@ -287,19 +288,46 @@ script("upload", "--run", str(run)); code, _ = script("link", "--run", str(run))
 code2, _ = script("verify", "--run", str(run))
 ok("after upload, link and verify are clean again", code == 0 and code2 == 0)
 
-# a later run with no Gen2 photo for 101 (cannot_shrink): Gen2 still shows the linked photo, and so does photo_map
+# --- another Gen2 document on the photo's key: link's own check, as the registry has no unique key to stop it
+photo_of = lambda pid: val("SELECT record_image_document_id FROM g2p_register_farmers WHERE internal_record_id = %s", F[pid])
+q.execute("UPDATE g2p_register_farmers SET record_image_document_id = NULL WHERE internal_record_id = %s", (F[101],))
+q.execute("DELETE FROM g2p_registry_documents WHERE document_id = %s", (D[101],))
+q.execute("INSERT INTO g2p_registry_documents VALUES ('squatter', 'farmer-profile/photo/101.jpg', 'documents', '101.jpg', 'staff', now())")
+code, _ = script("link", "--run", str(run))
+ok("link does not link a photo whose key another Gen2 document uses (key_taken, exit 1)",
+   code == 1 and pm(101) == "key_taken" and photo_of(101) is None
+   and val("SELECT count(*) FROM g2p_registry_documents WHERE document_store_id = 'farmer-profile/photo/101.jpg'") == 1)
+q.execute("DELETE FROM g2p_registry_documents WHERE document_id = 'squatter'")
+code, _ = script("link", "--run", str(run))
+ok("once the key is free, link links it (exit 0)", code == 0 and pm(101) == "linked" and photo_of(101) == D[101])
+
+# --- later runs with no Gen2 photo for farmer 101: Gen2 still shows the photo linked from the first run, so
+# photo_map keeps its linked row and verify of the first run still passes
 import shutil
-later = Path("/out/later"); shutil.copytree(run, later, ignore=shutil.ignore_patterns("photos"))
-rows = list(csv.DictReader((later / "manifest.csv").open()))
-for r in rows:
-    if r["partner_id"] == "101":
-        r.update(object_key="", file="", content_type="", size="0", md5="", sha256="", width="0", height="0")
-with (later / "manifest.csv").open("w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
-script("link", "--run", str(later))
-ok("a later run without a Gen2 photo keeps photo_map's linked row",
-   pm(101) == "linked" and val("SELECT garage_key FROM migration.photo_map WHERE partner_id = 101") == "farmer-profile/photo/101.jpg"
-   and val("SELECT record_image_document_id FROM g2p_register_farmers WHERE internal_record_id = %s", F[101]) == D[101])
+def later_run(name, change, issue=None):
+    later = Path("/out") / name; shutil.copytree(run, later, ignore=shutil.ignore_patterns("photos"))
+    rows = [change(r) for r in csv.DictReader((later / "manifest.csv").open())]
+    with (later / "manifest.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=HEADER); w.writeheader(); w.writerows(r for r in rows if r)
+    if issue:
+        with (later / "issues.csv").open("a", newline="") as f:
+            csv.writer(f).writerow(issue)
+    return later
+from gen1_photos.manifest import HEADER
+no_photo = lambda r: {**r, **(dict(object_key="", file="", content_type="", size="0", md5="", sha256="", width="0",
+                                    height="0") if r["partner_id"] == "101" else {})}
+for name, change, issue, status in (
+        ("later-cannot-shrink", no_photo, None, "no_gen2_photo"),
+        ("later-not-exported", lambda r: None if r["partner_id"] == "101" else r,
+         (101, man[101]["farmer_id"], man[101]["attachment_id"], "checksum_mismatch", "stored 0, read 1"), "not_exported")):
+    later = later_run(name, change, issue)
+    code, _ = script("link", "--run", str(later))
+    rep = {r["partner_id"]: r for r in csv.DictReader((later / json.loads((later / "summary.json").read_text())["link"]["report"]).open())}
+    code2, _ = script("verify", "--run", str(run))
+    ok(f"a later run where 101 is {status} (exit 0) keeps photo_map's linked row, and verify of the first run passes",
+       code == 0 and rep["101"]["status"] == status and pm(101) == "linked" and photo_of(101) == D[101]
+       and val("SELECT garage_key FROM migration.photo_map WHERE partner_id = 101") == "farmer-profile/photo/101.jpg"
+       and code2 == 0)
 
 r = subprocess.run([sys.executable, "photos_to_garage.py", "link", "--run", str(run)], capture_output=True, text=True,
                    env={**os.environ, "GARAGE_BUCKET": "photos"})

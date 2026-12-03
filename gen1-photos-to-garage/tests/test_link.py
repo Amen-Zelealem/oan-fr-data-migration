@@ -1,16 +1,20 @@
 """What link decides for each photo, and what verify says of it: no database or Garage needed."""
 from gen1_photos.link import GEN2_BUCKET, LINKED, OUT_OF_SCOPE, STATUSES, TO_RESOLVE, decide, from_issues, map_row, verify_one
-from gen1_photos.manifest import HEADER, Photo, gen2_ids, write_csv
+from gen1_photos.manifest import HEADER, Photo, gen2_ids, read_manifest, row_of, write_csv
 
 KEY = "farmer-profile/photo/9.jpg"
 
 
 def photo(pid=9, key=KEY, size=4694, md5="a" * 32):
-    return Photo(pid, "FR-0000000009", 172, *gen2_ids(pid), key, f"photos/{key}" if key else "",
-                 "image/jpeg" if key else "", size if key else 0, md5 if key else "", "b" * 64 if key else "", "db",
-                 False, "2026-11-30T15:00:00", f"farmer-profile/photo-original/{pid}.webp",
-                 f"photos/farmer-profile/photo-original/{pid}.webp", "image/webp", 9000, "c" * 32, "d" * 64,
-                 300 if key else 0, 400 if key else 0)
+    farmer, doc = gen2_ids(pid)
+    return Photo(partner_id=pid, farmer_id="FR-0000000009", attachment_id=172, gen2_farmer_id=farmer, document_id=doc,
+                 object_key=key, file=f"photos/{key}" if key else "", content_type="image/jpeg" if key else "",
+                 size=size if key else 0, md5=md5 if key else "", sha256="b" * 64 if key else "", stored_in="db",
+                 was_base64=False, odoo_write_date="2026-11-30T15:00:00",
+                 original_key=f"farmer-profile/photo-original/{pid}.webp",
+                 original_file=f"photos/farmer-profile/photo-original/{pid}.webp", original_content_type="image/webp",
+                 original_size=9000, original_md5="c" * 32, original_sha256="d" * 64,
+                 width=300 if key else 0, height=400 if key else 0)
 
 
 def run(p=None, garage=None, migrated=None, farmers=None, docs=None, by_key=None):
@@ -120,6 +124,12 @@ def test_verify():
                                 LINKED, True)["problems"]
 
 
-def test_the_manifest_is_unchanged():
-    """link reads manifests written before it existed: the columns stay as they were."""
-    assert HEADER[:6] == ["partner_id", "farmer_id", "attachment_id", "gen2_farmer_id", "document_id", "object_key"]
+def test_the_manifest_is_unchanged(tmp_path):
+    """link reads manifests written before it existed, and read_manifest needs every column: they stay as they were."""
+    assert HEADER == ["partner_id", "farmer_id", "attachment_id", "gen2_farmer_id", "document_id", "object_key", "file",
+                      "content_type", "size", "md5", "sha256", "stored_in", "was_base64", "odoo_write_date",
+                      "original_key", "original_file", "original_content_type", "original_size", "original_md5",
+                      "original_sha256", "width", "height"]
+    p = photo()
+    write_csv(tmp_path / "manifest.csv", [row_of(p)], HEADER)
+    assert read_manifest(tmp_path) == [p]
