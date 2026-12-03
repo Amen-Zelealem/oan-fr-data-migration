@@ -199,8 +199,9 @@ def write_batch(cur, rows, actions, run_id):
         ON CONFLICT (partner_id) DO UPDATE SET
         {", ".join(f"{c} = EXCLUDED.{c}" for c in MAP_COLUMNS if c != "partner_id")},
         run_id = EXCLUDED.run_id, updated_at = clock_timestamp()
-        -- a later export that could not read the photo leaves the record of the photo Gen2 still shows
-        WHERE NOT (migration.photo_map.status = 'linked' AND EXCLUDED.status = 'not_exported')""",
+        -- a later export with no Gen2 photo (it could not read or shrink it) leaves the record of the
+        -- photo Gen2 still shows: the object an earlier run uploaded is still under the same key
+        WHERE NOT (migration.photo_map.status = 'linked' AND EXCLUDED.status IN ('not_exported', 'no_gen2_photo'))""",
                    [tuple(r[c] for c in MAP_COLUMNS) + (run_id,) for r in rows])
 
 

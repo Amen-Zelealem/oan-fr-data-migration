@@ -218,7 +218,9 @@ with the manifest's size and MD5, so a photo is never linked before it is
 uploaded. It locks each batch of farmers while it writes, and never replaces
 a photo that is already set in Gen2 (`kept_gen2`): a photo taken in Gen2
 after the migration is newer. A rerun changes nothing that is already right,
-and links what was not linked before. `migrate.py` never writes over
+and links what was not linked before. A later run that has no Gen2 photo for a
+farmer already linked (`no_gen2_photo`, `not_exported`) leaves that farmer's
+`linked` row in `migration.photo_map`: Gen2 still shows that photo. `migrate.py` never writes over
 `record_image_document_id` when it brings later changes from farmer profile
 (`farmer_profile/fieldmap.py` marks it as set after the load).
 

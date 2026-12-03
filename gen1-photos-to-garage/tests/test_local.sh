@@ -287,6 +287,20 @@ script("upload", "--run", str(run)); code, _ = script("link", "--run", str(run))
 code2, _ = script("verify", "--run", str(run))
 ok("after upload, link and verify are clean again", code == 0 and code2 == 0)
 
+# a later run with no Gen2 photo for 101 (cannot_shrink): Gen2 still shows the linked photo, and so does photo_map
+import shutil
+later = Path("/out/later"); shutil.copytree(run, later, ignore=shutil.ignore_patterns("photos"))
+rows = list(csv.DictReader((later / "manifest.csv").open()))
+for r in rows:
+    if r["partner_id"] == "101":
+        r.update(object_key="", file="", content_type="", size="0", md5="", sha256="", width="0", height="0")
+with (later / "manifest.csv").open("w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+script("link", "--run", str(later))
+ok("a later run without a Gen2 photo keeps photo_map's linked row",
+   pm(101) == "linked" and val("SELECT garage_key FROM migration.photo_map WHERE partner_id = 101") == "farmer-profile/photo/101.jpg"
+   and val("SELECT record_image_document_id FROM g2p_register_farmers WHERE internal_record_id = %s", F[101]) == D[101])
+
 r = subprocess.run([sys.executable, "photos_to_garage.py", "link", "--run", str(run)], capture_output=True, text=True,
                    env={**os.environ, "GARAGE_BUCKET": "photos"})
 ok("link refuses a bucket Gen2 does not read photos from (exit 2)", r.returncode == 2 and "documents" in r.stderr)
