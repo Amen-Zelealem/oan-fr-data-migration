@@ -464,8 +464,9 @@ command to run.
 
 **The tables** are in the schema `migration` of the registry's database
 (`deploy/migration-schema.sql`): `run`, `household_progress`, `migrated_record`,
-`issue`, `change`, and `document_map` for the documents step
-(`minio-to-garage/map_documents.py`). A run creates them, or brings an earlier
+`issue`, `change`, `document_map` for the documents step
+(`minio-to-garage/map_documents.py`) and `photo_map` for the photos
+(`gen1-photos-to-garage`, `link`). A run creates them, or brings an earlier
 version's up to date, if it may; otherwise a DBA runs the file (running it
 again is safe). They hold personal data: give them the access rules of the
 register tables. A dry run doesn't write them.
@@ -797,16 +798,18 @@ These have Gen2 registers or columns:
 - Livestock
 - Farm inputs
 - Membership details (cooperatives, clusters)
-- Documents, the farmer's photo, and land certificates (files)
+- Documents and land certificates (files)
 
 They show as "Not migrated yet" in the report, with how many records hold
 data.
 
-The farmer's photo is binary in farmer profile's database. Before the
-registry can link it, `gen1-photos-to-garage/` writes each photo back out as
-an image file and uploads it to Garage (see its README). The documents and
-land certificates are already files, in MinIO; `minio-to-garage/` copies
-them.
+The farmer's photo is binary in farmer profile's database.
+`gen1-photos-to-garage/` writes each photo back out as an image file, uploads
+it to Garage, and then links it: its `link` step sets the farmer's
+`record_image_document_id`, after the load (see its README). The report shows
+the photo as migrated, generated after the load, and a later run never writes
+over it. The documents and land certificates are already files, in MinIO;
+`minio-to-garage/` copies and links them.
 
 ## Run it locally
 
