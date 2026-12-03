@@ -226,7 +226,7 @@ farmer already linked (`no_gen2_photo`, `not_exported`) leaves that farmer's
 
 `migration.photo_map` is in `deploy/migration-schema.sql`. `link` creates it
 from that file when it is missing, if its user may; otherwise a DBA runs the
-file once (running it again is safe). The Garage bucket must be `documents`
+file once (running it again is safe). The Garage bucket must be `documents` for `link` and `verify`
 (`GARAGE_BUCKET`): Gen2 shows and shares a farmer's photo only from there.
 
 Statuses in `migration.photo_map` and in the run's `link-<date-time>.csv`:

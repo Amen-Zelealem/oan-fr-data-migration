@@ -304,6 +304,9 @@ ok("a later run without a Gen2 photo keeps photo_map's linked row",
 r = subprocess.run([sys.executable, "photos_to_garage.py", "link", "--run", str(run)], capture_output=True, text=True,
                    env={**os.environ, "GARAGE_BUCKET": "photos"})
 ok("link refuses a bucket Gen2 does not read photos from (exit 2)", r.returncode == 2 and "documents" in r.stderr)
+r = subprocess.run([sys.executable, "photos_to_garage.py", "verify", "--run", str(run)], capture_output=True, text=True,
+                   env={**os.environ, "GARAGE_BUCKET": "photos"})
+ok("verify refuses it too (exit 2)", r.returncode == 2 and "documents" in r.stderr)
 
 print(f"\n{sum(res)}/{len(res)} checks passed")
 sys.exit(0 if all(res) else 1)

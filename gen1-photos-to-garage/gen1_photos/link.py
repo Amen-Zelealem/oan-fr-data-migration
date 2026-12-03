@@ -206,12 +206,17 @@ def write_batch(cur, rows, actions, run_id):
                    [tuple(r[c] for c in MAP_COLUMNS) + (run_id,) for r in rows])
 
 
-def link(a, run: Path) -> int:
-    started = time.monotonic()
+def gen2_garage(workers):
+    """Garage's client and bucket, for link and verify: only the bucket Gen2 reads photos from."""
     if os.environ.get("GARAGE_BUCKET", GEN2_BUCKET) != GEN2_BUCKET:
         die(f"GARAGE_BUCKET is {os.environ['GARAGE_BUCKET']}: Gen2 shows and shares a farmer's photo only from "
             f"the {GEN2_BUCKET} bucket")
-    s3, bucket = garage_connect(a.workers)
+    return garage_connect(workers)
+
+
+def link(a, run: Path) -> int:
+    started = time.monotonic()
+    s3, bucket = gen2_garage(a.workers)
     garage = listing(s3, bucket)
     photos = read_manifest(run)
     conn = connect_gen2(readonly=a.dry_run)
@@ -263,7 +268,7 @@ def verify(a, run: Path) -> int:
     """Every manifest photo with a Gen2 photo: the farmer points at its document (or kept Gen2's own,
     as photo_map says), the document points at the object in the documents bucket, and Garage has
     the object with the manifest's size and MD5. Also lists photo documents no manifest row names."""
-    s3, bucket = garage_connect(a.workers)
+    s3, bucket = gen2_garage(a.workers)
     garage = listing(s3, bucket)
     photos = read_manifest(run)
     conn = connect_gen2(readonly=True)
