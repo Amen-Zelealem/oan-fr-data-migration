@@ -34,7 +34,8 @@ def test_the_photo_is_set_after_the_load_and_never_written_over():
     sources = F.sources_of("Farmer", "record_image_document_id")
     assert ("res.partner", "image_1920") in sources
     assert F.target_status("Farmer", "record_image_document_id", sources)[0] == F.AFTER
-    assert F.SOURCE[("res.partner", "image_1920")]["status"] == F.MIGRATED
+    # migrate.py does not carry the photo: the report says so, and gen1-photos-to-garage's verify says which are linked
+    assert F.SOURCE[("res.partner", "image_1920")]["status"] == F.NOT_YET
 
 
 def test_a_rerun_never_writes_over_the_photo(models):

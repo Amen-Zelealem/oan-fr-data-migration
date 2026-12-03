@@ -798,18 +798,21 @@ These have Gen2 registers or columns:
 - Livestock
 - Farm inputs
 - Membership details (cooperatives, clusters)
-- Documents and land certificates (files)
+- Documents, the farmer's photo, and land certificates (files)
 
 They show as "Not migrated yet" in the report, with how many records hold
 data.
 
-The farmer's photo is binary in farmer profile's database.
-`gen1-photos-to-garage/` writes each photo back out as an image file, uploads
-it to Garage, and then links it: its `link` step sets the farmer's
-`record_image_document_id`, after the load (see its README). The report shows
-the photo as migrated, generated after the load, and a later run never writes
-over it. The documents and land certificates are already files, in MinIO;
-`minio-to-garage/` copies and links them.
+The files are copied and linked by their own steps, not by `migrate.py` (see
+"Copy the files" and "Link the files" in [Running the migration, start to
+finish](#running-the-migration-start-to-finish)). The farmer's photo is binary
+in farmer profile's database. `gen1-photos-to-garage/` writes each photo back
+out as an image file, uploads it to Garage, and then links it: its `link` step
+sets the farmer's `record_image_document_id`, after the load (see its README),
+and a later run of `migrate.py` never writes over it. Its `verify` and
+`migration.photo_map` say which photos are linked. The documents and land
+certificates are already files, in MinIO; `minio-to-garage/` copies and links
+them, and its `validate` and `migration.document_map` say which are linked.
 
 ## Run it locally
 
